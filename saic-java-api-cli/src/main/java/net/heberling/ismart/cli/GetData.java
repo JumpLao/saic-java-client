@@ -51,7 +51,7 @@ public class GetData {
     System.out.println(toJSON(anonymized(loginRequestMessageCoder, loginRequestMessage)));
 
     String loginResponse =
-        sendRequest(URI.create("https://tap-eu.soimt.com/TAP.Web/ota.mp"), loginRequest);
+        sendRequest(URI.create("https://iov-tap.mgthai.com/TAP.Web/ota.mp"), loginRequest);
 
     Message<MP_UserLoggingInResp> loginResponseMessage =
         new MessageCoder<>(MP_UserLoggingInResp.class).decodeResponse(loginResponse);
@@ -86,7 +86,7 @@ public class GetData {
 
       String chargingStatusResponse =
           sendRequest(
-              URI.create("https://tap-eu.soimt.com/TAP.Web/ota.mpv30"),
+              URI.create("https://iov-tap.mgthai.com/TAP.Web/ota.mpv30"),
               chargingStatusRequestMessage);
 
       net.heberling.ismart.asn1.v3_0.Message<OTA_ChrgMangDataResp> chargingStatusResponseMessage =
@@ -121,7 +121,7 @@ public class GetData {
 
         chargingStatusResponse =
             sendRequest(
-                URI.create("https://tap-eu.soimt.com/TAP.Web/ota.mpv30"),
+                URI.create("https://iov-tap.mgthai.com/TAP.Web/ota.mpv30"),
                 chargingStatusRequestMessage);
 
         chargingStatusResponseMessage =
