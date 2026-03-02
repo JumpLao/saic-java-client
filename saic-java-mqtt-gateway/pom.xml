@@ -240,24 +240,8 @@
                 <os>linux</os>
               </platform>
               <platform>
-                <architecture>arm</architecture>
-                <os>linux</os>
-              </platform>
-              <platform>
                 <architecture>arm64</architecture>
                 <os>linux</os>
-              </platform>
-              <platform>
-                <architecture>ppc64le</architecture>
-                <os>linux</os>
-              </platform>
-              <platform>
-                <architecture>s390x</architecture>
-                <os>linux</os>
-              </platform>
-              <platform>
-                <architecture>amd64</architecture>
-                <os>windows</os>
               </platform>
             </platforms>
           </from>
