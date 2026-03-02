@@ -145,6 +145,12 @@ public class SaicMqttGateway implements Callable<Integer> {
   private String saicPassword;
 
   @CommandLine.Option(
+      names = {"--saic-pin"},
+      description = {"The SAIC security PIN.", "Environment Variable: SAIC_PIN"},
+      defaultValue = "${env:SAIC_PIN:-${config.saic.pin}}")
+  private String saicPin;
+
+  @CommandLine.Option(
       names = {"--abrp-api-key"},
       description = {
         "The API key for the A Better Route Planer telemetry API.",
@@ -281,7 +287,8 @@ public class SaicMqttGateway implements Callable<Integer> {
                             loginResponseMessage.getApplicationData().getToken(),
                             mqttAccountPrefix,
                             vin,
-                            getVehicleState(mqttAccountPrefix, vin.getVin()));
+                            getVehicleState(mqttAccountPrefix, vin.getVin()),
+                            saicPin);
                     vehicleHandlerMap.put(vin.getVin(), handler);
 
                     IMqttMessageListener configListener =

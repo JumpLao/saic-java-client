@@ -47,6 +47,7 @@ public class VehicleHandler {
   private final IMqttClient client;
 
   private final VehicleState vehicleState;
+  private final String saicPin;
   private final HVACSettings hvacSettings;
 
   public VehicleHandler(
@@ -57,7 +58,8 @@ public class VehicleHandler {
       String token,
       String mqttAccountPrefix,
       VinInfo vinInfo,
-      VehicleState vehicleState) {
+      VehicleState vehicleState,
+      String saicPin) {
 
     this.saicMqttGateway = saicMqttGateway;
     this.client = client;
@@ -66,6 +68,7 @@ public class VehicleHandler {
     this.token = token;
     this.vinInfo = vinInfo;
     this.vehicleState = vehicleState;
+    this.saicPin = saicPin;
     this.hvacSettings = HVACSettingsFactory.getHVACSettingsFrom(saicUri, vinInfo.getSeries());
     vehicleState.setHvacSettings(hvacSettings);
   }
@@ -446,6 +449,44 @@ public class VehicleHandler {
                 new byte[] {0, 0, 0, 0})));
   }
 
+  private void verifyPin() throws URISyntaxException, IOException, TimeoutException {
+    if (saicPin == null || saicPin.isEmpty()) {
+      LOGGER.debug("No SAIC_PIN configured, skipping PIN verification.");
+      return;
+    }
+    net.heberling.ismart.asn1.v1_1.MessageCoder<
+            net.heberling.ismart.asn1.v1_1.entity.PINVerificationReq>
+        pinCoder =
+            new net.heberling.ismart.asn1.v1_1.MessageCoder<>(
+                net.heberling.ismart.asn1.v1_1.entity.PINVerificationReq.class);
+
+    net.heberling.ismart.asn1.v1_1.entity.PINVerificationReq req =
+        new net.heberling.ismart.asn1.v1_1.entity.PINVerificationReq();
+    try {
+      req.setPin(saicMqttGateway.hashMD5(saicPin));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new RuntimeException("MD5 not supported", e);
+    }
+
+    net.heberling.ismart.asn1.v1_1.Message<net.heberling.ismart.asn1.v1_1.entity.PINVerificationReq>
+        pinMessage = pinCoder.initializeMessage(uid, token, vinInfo.getVin(), "313", 513, 1, req);
+
+    String pinRequestMessage = pinCoder.encodeRequest(pinMessage);
+    String pinResponseMessage =
+        Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mp"), pinRequestMessage);
+
+    net.heberling.ismart.asn1.v1_1.Message<org.bn.coders.IASN1PreparedElement> pinResponse =
+        new net.heberling.ismart.asn1.v1_1.MessageCoder<>(org.bn.coders.IASN1PreparedElement.class)
+            .decodeResponse(pinResponseMessage);
+
+    if (pinResponse.getBody().getErrorMessage() != null) {
+      throw new TimeoutException(
+          "PIN Verification failed: "
+              + new String(pinResponse.getBody().getErrorMessage(), StandardCharsets.UTF_8));
+    }
+    LOGGER.info("PIN verification successful.");
+  }
+
   private void sendCommand(byte type, SortedMap<Integer, byte[]> parameter)
       throws URISyntaxException,
           ExecutionException,
@@ -453,6 +494,8 @@ public class VehicleHandler {
           TimeoutException,
           MqttException,
           IOException {
+    verifyPin();
+
     MessageCoder<OTA_RVCReq> otaRvcReqMessageCoder = new MessageCoder<>(OTA_RVCReq.class);
 
     // we send a command end expect the car to wake up
@@ -494,8 +537,14 @@ public class VehicleHandler {
           // TODO:
           // getBridgeHandler().relogin();
         }
-        throw new TimeoutException(
-            new String(sendCommandReqestMessage.getBody().getErrorMessage()));
+
+        // Result 4 means "In Progress" - we should keep polling
+        if (sendCommandReqestMessage.getBody().getResult() != 4
+            && sendCommandReqestMessage.getBody().getResult() != 0) {
+          throw new TimeoutException(
+              new String(
+                  sendCommandReqestMessage.getBody().getErrorMessage(), StandardCharsets.UTF_8));
+        }
       }
       SaicMqttGateway.fillReserved(sendCommandRequest.getReserved());
 
@@ -514,6 +563,13 @@ public class VehicleHandler {
 
       sendCommandReqestMessage =
           otaRvcStatus25857MessageCoder.decodeResponse(sendCommandResponseMessage);
+
+      try {
+        Thread.sleep(3000);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new TimeoutException("Interrupted while waiting for command to complete");
+      }
     }
 
     LOGGER.debug(
@@ -532,6 +588,8 @@ public class VehicleHandler {
           TimeoutException,
           MqttException,
           IOException {
+    verifyPin();
+
     net.heberling.ismart.asn1.v3_0.MessageCoder<OTA_ChrgCtrlReq> otaRvcReqMessageCoder =
         new net.heberling.ismart.asn1.v3_0.MessageCoder<>(OTA_ChrgCtrlReq.class);
 
