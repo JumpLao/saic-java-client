@@ -687,8 +687,7 @@ public class VehicleHandler {
               sendACCommand((byte) 0, (byte) 0);
               break;
             case "on":
-              sendACCommand(
-                  (byte) 2, hvacSettings.mapTempToSaicApi(vehicleState.getRemoteTemperature()));
+              sendACCommand((byte) 3, (byte) 0);
               break;
             case "front":
               sendACCommand(
