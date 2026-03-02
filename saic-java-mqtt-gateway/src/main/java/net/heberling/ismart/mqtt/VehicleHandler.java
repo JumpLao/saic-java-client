@@ -19,11 +19,9 @@ import net.heberling.ismart.asn1.v1_1.entity.VinInfo;
 import net.heberling.ismart.asn1.v2_1.MessageCoder;
 import net.heberling.ismart.asn1.v2_1.entity.OTA_RVCReq;
 import net.heberling.ismart.asn1.v2_1.entity.OTA_RVCStatus25857;
-import net.heberling.ismart.asn1.v2_1.entity.OTA_RVMVehicleChargingStatusResp;
 import net.heberling.ismart.asn1.v2_1.entity.OTA_RVMVehicleStatusReq;
 import net.heberling.ismart.asn1.v2_1.entity.OTA_RVMVehicleStatusResp25857;
 import net.heberling.ismart.asn1.v2_1.entity.RvcReqParam;
-import net.heberling.ismart.asn1.v2_1.entity.RvsChargingStatus;
 import net.heberling.ismart.asn1.v3_0.Message;
 import net.heberling.ismart.asn1.v3_0.entity.OTA_ChrgCtrlReq;
 import net.heberling.ismart.asn1.v3_0.entity.OTA_ChrgCtrlStsResp;
@@ -217,119 +215,11 @@ public class VehicleHandler {
   private OTA_ChrgMangDataResp updateChargeStatus(String uid, String token, String vin)
       throws IOException, MqttException {
 
-    // THAI MG FIX: Use v2.0 OTA protocol (Application ID 511, messageID 8) to get EV charging
-    // status, matching the MG iSmart app behavior. The v3.0 API (/ota.mpv30, AID 516) fails on
-    // Thai MG servers with "การเรียกตำแหน่ง/ข้อมูลรถยนต์ล้มเหลว".
-    try {
-      net.heberling.ismart.asn1.v2_1.MessageCoder<OTA_RVMVehicleChargingStatusResp>
-          chargingStatusCoder =
-              new net.heberling.ismart.asn1.v2_1.MessageCoder<>(
-                  OTA_RVMVehicleChargingStatusResp.class);
-
-      // App sends: applicationId="511", messageID=8, protocolVersion=513, no request body
-      net.heberling.ismart.asn1.v2_1.Message<OTA_RVMVehicleChargingStatusResp>
-          chargingStatusMessage =
-              chargingStatusCoder.initializeMessage(uid, token, vin, "511", 513, 8, null);
-
-      String chargingStatusRequestMessage =
-          chargingStatusCoder.encodeRequest(chargingStatusMessage);
-
-      String chargingStatusResponse =
-          Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), chargingStatusRequestMessage);
-
-      net.heberling.ismart.asn1.v2_1.Message<OTA_RVMVehicleChargingStatusResp>
-          chargingStatusResponseMessage =
-              chargingStatusCoder.decodeResponse(chargingStatusResponse);
-
-      // Poll until we get application data (same pattern as the app)
-      int retries = 0;
-      while (chargingStatusResponseMessage.getApplicationData() == null && retries < 5) {
-        if (chargingStatusResponseMessage.getBody().isErrorMessagePresent()) {
-          LOGGER.warn(
-              "EV Charging status (v2.0) error: {}",
-              new String(
-                  chargingStatusResponseMessage.getBody().getErrorMessage(),
-                  StandardCharsets.UTF_8));
-          break;
-        }
-
-        try {
-          Thread.sleep(3000);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-        }
-
-        SaicMqttGateway.fillReserved(chargingStatusMessage.getReserved());
-
-        if (chargingStatusResponseMessage.getBody().getResult() == 0) {
-          chargingStatusMessage
-              .getBody()
-              .setEventID(chargingStatusResponseMessage.getBody().getEventID());
-        } else {
-          chargingStatusMessage.getBody().setEventID(0);
-        }
-
-        chargingStatusRequestMessage = chargingStatusCoder.encodeRequest(chargingStatusMessage);
-        chargingStatusResponse =
-            Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), chargingStatusRequestMessage);
-        chargingStatusResponseMessage = chargingStatusCoder.decodeResponse(chargingStatusResponse);
-        retries++;
-      }
-
-      OTA_RVMVehicleChargingStatusResp chargingResp =
-          chargingStatusResponseMessage.getApplicationData();
-      if (chargingResp != null && chargingResp.getVehicleChargingStatus() != null) {
-        RvsChargingStatus cs = chargingResp.getVehicleChargingStatus();
-
-        LOGGER.info(
-            "Got EV charging status via v2.0 OTA: SOC={}, chargingState={}, range={}",
-            cs.getPowerLevelPrc(),
-            cs.getChargingState(),
-            cs.getFuelRange());
-
-        // Publish charging data to MQTT topics
-        if (cs.getPowerLevelPrc() != null) {
-          publishMqttValue(DRIVETRAIN_SOC, String.valueOf(cs.getPowerLevelPrc()));
-        }
-        if (cs.getChargingState() != null) {
-          publishMqttValue(DRIVETRAIN_CHARGING, String.valueOf(cs.getChargingState()));
-        }
-        if (cs.getChargingCurrent() != null) {
-          publishMqttValue(DRIVETRAIN_CURRENT, String.valueOf(cs.getChargingCurrent()));
-        }
-        if (cs.getChargingVoltage() != null) {
-          publishMqttValue(DRIVETRAIN_VOLTAGE, String.valueOf(cs.getChargingVoltage()));
-        }
-        if (cs.getFuelRange() != null) {
-          publishMqttValue(DRIVETRAIN_RANGE, String.valueOf(cs.getFuelRange()));
-        }
-        if (cs.getChargingDuration() != null) {
-          publishMqttValue(DRIVETRAIN_CHARGING_DURATION, String.valueOf(cs.getChargingDuration()));
-        }
-        if (cs.getLastChargeEndingPower() != null) {
-          publishMqttValue(
-              DRIVETRAIN_LAST_CHARGE_ENDING_POWER, String.valueOf(cs.getLastChargeEndingPower()));
-        }
-        if (cs.getTotalBatteryCapacity() != null) {
-          publishMqttValue(
-              DRIVETRAIN_TOTAL_BATTERY_CAPACITY, String.valueOf(cs.getTotalBatteryCapacity()));
-        }
-        if (cs.getMileage() != null) {
-          publishMqttValue(DRIVETRAIN_MILEAGE, String.valueOf(cs.getMileage()));
-        }
-        if (cs.getRealtimePower() != null) {
-          publishMqttValue(DRIVETRAIN_POWER, String.valueOf(cs.getRealtimePower()));
-        }
-
-        // Also publish full JSON for debugging
-        publishMqttValue(
-            MqttGatewayTopics.INFO + "/rawChargingInfo", SaicMqttGateway.toJSON(chargingResp));
-      }
-    } catch (Exception e) {
-      LOGGER.warn("EV Charging status via v2.0 OTA failed: {}", e.getMessage());
-    }
+    // DISABLED: User observed iov-tap failing and resulting in bouncy UI updates.
+    // Bypassing directly to iov-gateway fallback instead.
 
     // Also try the iov-gateway REST fallback for additional data
+    boolean iovSuccess = false;
     try {
       Map<String, String> headers = new HashMap<>();
       headers.put("uid", uid);
@@ -353,7 +243,7 @@ public class VehicleHandler {
           JsonNode info = root.path("data").path("chargingInfo");
 
           if (!info.isMissingNode()) {
-            if (info.hasNonNull("powerLevelPrc")) {
+            if (info.hasNonNull("powerLevelPrc") && info.get("powerLevelPrc").asInt() > 0) {
               publishMqttValue(DRIVETRAIN_SOC, String.valueOf(info.get("powerLevelPrc").asInt()));
             }
             if (info.hasNonNull("chargingCurrent")) {
@@ -364,7 +254,7 @@ public class VehicleHandler {
               publishMqttValue(
                   DRIVETRAIN_VOLTAGE, String.valueOf(info.get("chargingVoltage").asDouble()));
             }
-            if (info.hasNonNull("fuelRange")) {
+            if (info.hasNonNull("fuelRange") && info.get("fuelRange").asInt() > 0) {
               publishMqttValue(DRIVETRAIN_RANGE, String.valueOf(info.get("fuelRange").asInt()));
             }
             // THAI MG FIX: additional fields observed from live charging payload
@@ -384,6 +274,7 @@ public class VehicleHandler {
                   DRIVETRAIN_REMAINING_CHARGING_TIME,
                   String.valueOf(info.get("chargingTimeLevelPrc").asInt()));
             }
+            iovSuccess = true;
           }
         } catch (Exception parseEx) {
           LOGGER.warn("Failed to parse iov-gateway fallback JSON: {}", parseEx.getMessage());
@@ -393,7 +284,13 @@ public class VehicleHandler {
       LOGGER.warn("Failed to fetch from iov-gateway fallback: {}", e.getMessage());
     }
 
-    // Return null — the v3.0 OTA_ChrgMangDataResp type is not available from Thai MG.
+    // Return a real object if iov-gateway succeeded to avoid triggering
+    // updateFallbackChargeStateData loop
+    if (iovSuccess) {
+      return new OTA_ChrgMangDataResp();
+    }
+    // Return null — the v3.0 OTA_ChrgMangDataResp type is not available from Thai
+    // MG.
     // Callers (ABRP, etc.) already handle null gracefully.
     return null;
   }
