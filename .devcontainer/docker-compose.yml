@@ -1,0 +1,16 @@
+version: '3.8'
+
+services:
+  app:
+    # Use Java 17 as it is LTS and works well with modern VS Code extensions, while being compatible with Java 11
+    image: mcr.microsoft.com/devcontainers/java:1-17-bullseye
+    volumes:
+      - ..:/workspace:cached
+    command: /bin/sh -c "while sleep 1000; do :; done"
+    # By using the mqtt service's network, the app can access the broker simply via 'localhost:1883'
+    network_mode: service:mqtt
+
+  mqtt:
+    image: eclipse-mosquitto:latest
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf

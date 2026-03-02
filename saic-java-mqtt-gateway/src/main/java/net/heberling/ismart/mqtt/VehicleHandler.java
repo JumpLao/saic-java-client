@@ -101,6 +101,11 @@ public class VehicleHandler {
 
         } catch (MqttGatewayException e) {
           LOGGER.warn(e.getMessage());
+          try {
+            Thread.sleep(10000);
+          } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+          }
         }
 
       } else {
@@ -144,7 +149,7 @@ public class VehicleHandler {
         otaRvmVehicleStatusReqMessageCoder.encodeRequest(vehicleStatusRequestMessage);
 
     String vehicleStatusResponse =
-        Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv21"), vehicleStatusRequest);
+        Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), vehicleStatusRequest);
 
     net.heberling.ismart.asn1.v2_1.Message<OTA_RVMVehicleStatusResp25857>
         vehicleStatusResponseMessage =
@@ -157,6 +162,11 @@ public class VehicleHandler {
         .setEventID(vehicleStatusResponseMessage.getBody().getEventID());
     // ... use that to request the data again, until we have it
     while (vehicleStatusResponseMessage.getApplicationData() == null) {
+      try {
+        Thread.sleep(3000);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
 
       if (vehicleStatusResponseMessage.getBody().isErrorMessagePresent()) {
 
@@ -180,7 +190,7 @@ public class VehicleHandler {
           otaRvmVehicleStatusReqMessageCoder.encodeRequest(vehicleStatusRequestMessage);
 
       vehicleStatusResponse =
-          Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv21"), vehicleStatusRequest);
+          Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), vehicleStatusRequest);
 
       vehicleStatusResponseMessage =
           new net.heberling.ismart.asn1.v2_1.MessageCoder<>(OTA_RVMVehicleStatusResp25857.class)
@@ -234,6 +244,11 @@ public class VehicleHandler {
         .setEventID(chargingStatusResponseMessage.getBody().getEventID());
     // ... use that to request the data again, until we have it
     while (chargingStatusResponseMessage.getApplicationData() == null) {
+      try {
+        Thread.sleep(3000);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
 
       if (chargingStatusResponseMessage.getBody().isErrorMessagePresent()) {
         if (chargingStatusResponseMessage.getBody().getResult() == 2) {
@@ -270,6 +285,29 @@ public class VehicleHandler {
                   chargingStatusResponseMessage)));
     }
     vehicleState.handleChargeStatusMessage(chargingStatusResponseMessage);
+
+    // THAI MG FIX: Try to get battery data from the new endpoint as seen in packet capture
+    try {
+      String iovRawResponse =
+          Client.sendRequest(
+              new java.net.URI(
+                  "https://iov-gateway.mgthai.com/api.tbox/v1/charging/chargingPile/charging/info/"
+                      + vin),
+              "GET");
+      if (iovRawResponse != null && !iovRawResponse.isEmpty()) {
+        LOGGER.info("Successfully fetched raw charging data from iov-gateway for analysis.");
+        org.eclipse.paho.client.mqttv3.MqttMessage iovMsg =
+            new org.eclipse.paho.client.mqttv3.MqttMessage(
+                iovRawResponse.getBytes(StandardCharsets.UTF_8));
+        iovMsg.setQos(0);
+        iovMsg.setRetained(true);
+        client.publish(
+            vehicleState.getMqttVINPrefix() + "/" + MqttGatewayTopics.INFO + "/rawChargingInfo",
+            iovMsg);
+      }
+    } catch (Exception e) {
+      LOGGER.warn("Failed to fetch from iov-gateway fallback endpoint: {}", e.getMessage());
+    }
 
     return chargingStatusResponseMessage.getApplicationData();
   }
@@ -345,7 +383,7 @@ public class VehicleHandler {
     String sendCommandRequestMessage = otaRvcReqMessageCoder.encodeRequest(sendCommandRequest);
 
     String sendCommandResponseMessage =
-        Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv21"), sendCommandRequestMessage);
+        Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), sendCommandRequestMessage);
 
     final MessageCoder<OTA_RVCStatus25857> otaRvcStatus25857MessageCoder =
         new MessageCoder<>(OTA_RVCStatus25857.class);
@@ -376,7 +414,7 @@ public class VehicleHandler {
       sendCommandRequestMessage = otaRvcReqMessageCoder.encodeRequest(sendCommandRequest);
 
       sendCommandResponseMessage =
-          Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv21"), sendCommandRequestMessage);
+          Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), sendCommandRequestMessage);
 
       sendCommandReqestMessage =
           otaRvcStatus25857MessageCoder.decodeResponse(sendCommandResponseMessage);

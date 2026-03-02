@@ -122,3 +122,8 @@ Temporary Items
 # Extracted classes from ismart.apk
 classes-dex2jar.jar
 classes2-dex2jar.jar
+
+.env
+jadx*
+*.apk
+out-jadx
