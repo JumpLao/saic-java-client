@@ -141,7 +141,7 @@ public class VehicleState {
                             .getApplicationData()
                             .getBasicVehicleStatus()
                             .getBatteryVoltage()
-                        / 10.d)
+                        / 20.d)
                 .getBytes(StandardCharsets.UTF_8));
     msg.setQos(0);
     msg.setRetained(true);
@@ -280,7 +280,7 @@ public class VehicleState {
                             .getApplicationData()
                             .getBasicVehicleStatus()
                             .getFrontLeftTyrePressure()
-                        * 4
+                        * 2
                         / 100d)
                 .getBytes(StandardCharsets.UTF_8));
     msg.setQos(0);
@@ -294,7 +294,7 @@ public class VehicleState {
                             .getApplicationData()
                             .getBasicVehicleStatus()
                             .getFrontRrightTyrePressure()
-                        * 4
+                        * 2
                         / 100d)
                 .getBytes(StandardCharsets.UTF_8));
     msg.setQos(0);
@@ -308,7 +308,7 @@ public class VehicleState {
                             .getApplicationData()
                             .getBasicVehicleStatus()
                             .getRearLeftTyrePressure()
-                        * 4
+                        * 2
                         / 100d)
                 .getBytes(StandardCharsets.UTF_8));
     msg.setQos(0);
@@ -322,7 +322,7 @@ public class VehicleState {
                             .getApplicationData()
                             .getBasicVehicleStatus()
                             .getRearRightTyrePressure()
-                        * 4
+                        * 2
                         / 100d)
                 .getBytes(StandardCharsets.UTF_8));
     msg.setQos(0);
@@ -356,7 +356,7 @@ public class VehicleState {
                               .getApplicationData()
                               .getBasicVehicleStatus()
                               .getMileage()
-                          / 10.d)
+                          / 20.d)
                   .getBytes(StandardCharsets.UTF_8));
       msg.setQos(0);
       msg.setRetained(true);
@@ -370,7 +370,7 @@ public class VehicleState {
                               .getApplicationData()
                               .getBasicVehicleStatus()
                               .getFuelRangeElec()
-                          / 10.d)
+                          / 20.d)
                   .getBytes(StandardCharsets.UTF_8));
       msg.setQos(0);
       msg.setRetained(true);

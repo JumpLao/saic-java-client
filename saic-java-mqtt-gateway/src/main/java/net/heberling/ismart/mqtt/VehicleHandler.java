@@ -3,6 +3,8 @@ package net.heberling.ismart.mqtt;
 import static net.heberling.ismart.mqtt.MqttGatewayTopics.*;
 import static net.heberling.ismart.mqtt.RefreshMode.FORCE;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -143,7 +145,7 @@ public class VehicleHandler {
     otaRvmVehicleStatusReq.setVehStatusReqType(2);
     net.heberling.ismart.asn1.v2_1.Message<OTA_RVMVehicleStatusReq> vehicleStatusRequestMessage =
         otaRvmVehicleStatusReqMessageCoder.initializeMessage(
-            uid, token, vin, "511", 25857, 1, otaRvmVehicleStatusReq);
+            uid, token, vin, "511", 513, 1, otaRvmVehicleStatusReq);
 
     String vehicleStatusRequest =
         otaRvmVehicleStatusReqMessageCoder.encodeRequest(vehicleStatusRequestMessage);
@@ -248,6 +250,86 @@ public class VehicleHandler {
         Thread.sleep(3000);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
+      }
+
+      // THAI MG FIX: Try to get battery data from the new endpoint as seen in packet capture
+      // Fetch this BEFORE checking for errors, so it still publishes when the main API fails!
+      try {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("uid", uid);
+        headers.put("token", token);
+        headers.put("Content-Type", "application/json"); // Often needed for APIs too
+        String iovRawResponse =
+            Client.sendRequest(
+                new java.net.URI(
+                    "https://iov-gateway.mgthai.com/api.tbox/v1/charging/chargingPile/charging/info/"
+                        + vin),
+                null,
+                "GET",
+                headers);
+        if (iovRawResponse != null && !iovRawResponse.isEmpty()) {
+          LOGGER.info("Successfully fetched raw charging data from iov-gateway for analysis.");
+          org.eclipse.paho.client.mqttv3.MqttMessage iovMsg =
+              new org.eclipse.paho.client.mqttv3.MqttMessage(
+                  iovRawResponse.getBytes(StandardCharsets.UTF_8));
+          iovMsg.setQos(0);
+          iovMsg.setRetained(true);
+          client.publish(
+              vehicleState.getMqttVINPrefix() + "/" + MqttGatewayTopics.INFO + "/rawChargingInfo",
+              iovMsg);
+
+          // THAI MG FIX: Parse properties and publish using standard topics
+          try {
+            ObjectMapper mapper = new ObjectMapper();
+            JsonNode root = mapper.readTree(iovRawResponse);
+            JsonNode info = root.path("data").path("chargingInfo");
+
+            if (!info.isMissingNode()) {
+              if (info.hasNonNull("powerLevelPrc")) {
+                int soc = info.get("powerLevelPrc").asInt();
+                org.eclipse.paho.client.mqttv3.MqttMessage socMsg =
+                    new org.eclipse.paho.client.mqttv3.MqttMessage(
+                        (String.valueOf(soc)).getBytes(StandardCharsets.UTF_8));
+                socMsg.setQos(0);
+                socMsg.setRetained(true);
+                client.publish(vehicleState.getMqttVINPrefix() + "/" + DRIVETRAIN_SOC, socMsg);
+              }
+              if (info.hasNonNull("chargingCurrent")) {
+                double current = info.get("chargingCurrent").asDouble();
+                org.eclipse.paho.client.mqttv3.MqttMessage currentMsg =
+                    new org.eclipse.paho.client.mqttv3.MqttMessage(
+                        (String.valueOf(current)).getBytes(StandardCharsets.UTF_8));
+                currentMsg.setQos(0);
+                currentMsg.setRetained(true);
+                client.publish(
+                    vehicleState.getMqttVINPrefix() + "/" + DRIVETRAIN_CURRENT, currentMsg);
+              }
+              if (info.hasNonNull("chargingVoltage")) {
+                double voltage = info.get("chargingVoltage").asDouble();
+                org.eclipse.paho.client.mqttv3.MqttMessage voltMsg =
+                    new org.eclipse.paho.client.mqttv3.MqttMessage(
+                        (String.valueOf(voltage)).getBytes(StandardCharsets.UTF_8));
+                voltMsg.setQos(0);
+                voltMsg.setRetained(true);
+                client.publish(vehicleState.getMqttVINPrefix() + "/" + DRIVETRAIN_VOLTAGE, voltMsg);
+              }
+              if (info.hasNonNull("fuelRange")) {
+                int fuelRange = info.get("fuelRange").asInt();
+                org.eclipse.paho.client.mqttv3.MqttMessage rangeMsg =
+                    new org.eclipse.paho.client.mqttv3.MqttMessage(
+                        (String.valueOf(fuelRange)).getBytes(StandardCharsets.UTF_8));
+                rangeMsg.setQos(0);
+                rangeMsg.setRetained(true);
+                client.publish(vehicleState.getMqttVINPrefix() + "/" + DRIVETRAIN_RANGE, rangeMsg);
+              }
+            }
+          } catch (Exception parseEx) {
+            LOGGER.warn(
+                "Failed to parse iov-gateway fallback JSON payload: {}", parseEx.getMessage());
+          }
+        }
+      } catch (Exception e) {
+        LOGGER.warn("Failed to fetch from iov-gateway fallback endpoint: {}", e.getMessage());
       }
 
       if (chargingStatusResponseMessage.getBody().isErrorMessagePresent()) {
