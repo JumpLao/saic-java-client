@@ -135,4 +135,44 @@ RvsWGS84Point ::= SEQUENCE
   altitude INTEGER(-100..8900)
 }
 
+OTA_RVMVehicleChargingStatusResp ::= SEQUENCE
+{
+  statusTime INTEGER(0..2147483647),
+  gpsPosition RvsPosition(1),
+  vehicleChargingStatus RvsChargingStatus(1)
+}
+RvsChargingStatus ::= SEQUENCE
+{
+  realtimePower INTEGER(0..65535),
+  powerLevelPrc INTEGER(0..65535) OPTIONAL,
+  chargingState BOOLEAN,
+  chargingGunState BOOLEAN,
+  fuelRange INTEGER(0..65535),
+  chargingType INTEGER(0..255),
+  chargingTimeLevelPrc INTEGER(0..65535) OPTIONAL,
+  startTime INTEGER(0..2147483647) OPTIONAL,
+  endTime INTEGER(0..2147483647) OPTIONAL,
+  chargingCurrent INTEGER(0..65535),
+  chargingVoltage INTEGER(0..65535),
+  chargingPileID IA5String(SIZE(0..64)) OPTIONAL,
+  chargingPileSupplier IA5String(SIZE(0..64)) OPTIONAL,
+  workingCurrent INTEGER(0..65535) OPTIONAL,
+  workingVoltage INTEGER(0..65535) OPTIONAL,
+  mileageSinceLastCharge INTEGER(0..65535) OPTIONAL,
+  powerUsageSinceLastCharge INTEGER(0..65535) OPTIONAL,
+  mileageOfDay INTEGER(0..65535) OPTIONAL,
+  powerUsageOfDay INTEGER(0..65535) OPTIONAL,
+  staticEnergyConsumption INTEGER(0..65535) OPTIONAL,
+  chargingElectricityPhase INTEGER(0..255) OPTIONAL,
+  chargingDuration INTEGER(0..2147483647) OPTIONAL,
+  lastChargeEndingPower INTEGER(0..65535) OPTIONAL,
+  totalBatteryCapacity INTEGER(0..65535) OPTIONAL,
+  fotaLowestVoltage INTEGER(0..255) OPTIONAL,
+  mileage INTEGER(0..2147483647),
+  extendedData1 INTEGER(0..2147483647) OPTIONAL,
+  extendedData2 INTEGER(0..2147483647) OPTIONAL,
+  extendedData3 IA5String(SIZE(0..1024)) OPTIONAL,
+  extendedData4 IA5String(SIZE(0..1024)) OPTIONAL
+}
+
 END

@@ -31,6 +31,11 @@ public class MqttGatewayTopics {
   public static final String DRIVETRAIN_VOLTAGE = DRIVETRAIN + "/voltage";
   public static final String DRIVETRAIN_REMAINING_CHARGING_TIME =
       DRIVETRAIN + "/remainingChargingTime";
+  public static final String DRIVETRAIN_CHARGING_DURATION = DRIVETRAIN + "/chargingDuration";
+  public static final String DRIVETRAIN_LAST_CHARGE_ENDING_POWER =
+      DRIVETRAIN + "/lastChargeEndingPower";
+  public static final String DRIVETRAIN_TOTAL_BATTERY_CAPACITY =
+      DRIVETRAIN + "/totalBatteryCapacity";
   public static final String INFO = "info";
   public static final String INFO_CONFIGURATION = INFO + "/configuration";
   public static final String INFO_LAST_MESSAGE = INFO + "/lastMessage";

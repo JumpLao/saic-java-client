@@ -19,16 +19,17 @@ import net.heberling.ismart.asn1.v1_1.entity.VinInfo;
 import net.heberling.ismart.asn1.v2_1.MessageCoder;
 import net.heberling.ismart.asn1.v2_1.entity.OTA_RVCReq;
 import net.heberling.ismart.asn1.v2_1.entity.OTA_RVCStatus25857;
+import net.heberling.ismart.asn1.v2_1.entity.OTA_RVMVehicleChargingStatusResp;
 import net.heberling.ismart.asn1.v2_1.entity.OTA_RVMVehicleStatusReq;
 import net.heberling.ismart.asn1.v2_1.entity.OTA_RVMVehicleStatusResp25857;
 import net.heberling.ismart.asn1.v2_1.entity.RvcReqParam;
+import net.heberling.ismart.asn1.v2_1.entity.RvsChargingStatus;
 import net.heberling.ismart.asn1.v3_0.Message;
 import net.heberling.ismart.asn1.v3_0.entity.OTA_ChrgCtrlReq;
 import net.heberling.ismart.asn1.v3_0.entity.OTA_ChrgCtrlStsResp;
 import net.heberling.ismart.asn1.v3_0.entity.OTA_ChrgMangDataResp;
 import net.heberling.ismart.mqtt.carconfig.HVACSettings;
 import net.heberling.ismart.mqtt.carconfig.HVACSettingsFactory;
-import org.bn.coders.IASN1PreparedElement;
 import org.eclipse.paho.client.mqttv3.IMqttClient;
 import org.eclipse.paho.client.mqttv3.MqttException;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
@@ -212,186 +213,193 @@ public class VehicleHandler {
 
   private OTA_ChrgMangDataResp updateChargeStatus(String uid, String token, String vin)
       throws IOException, MqttException {
-    net.heberling.ismart.asn1.v3_0.MessageCoder<IASN1PreparedElement>
-        chargingStatusRequestMessageEncoder =
-            new net.heberling.ismart.asn1.v3_0.MessageCoder<>(IASN1PreparedElement.class);
 
-    net.heberling.ismart.asn1.v3_0.Message<IASN1PreparedElement> chargingStatusMessage =
-        chargingStatusRequestMessageEncoder.initializeMessage(uid, token, vin, "516", 768, 5, null);
-
-    String chargingStatusRequestMessage =
-        chargingStatusRequestMessageEncoder.encodeRequest(chargingStatusMessage);
-
-    LOGGER.debug(
-        SaicMqttGateway.toJSON(
-            SaicMqttGateway.anonymized(
-                chargingStatusRequestMessageEncoder, chargingStatusMessage)));
-
-    String chargingStatusResponse =
-        Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv30"), chargingStatusRequestMessage);
-
-    net.heberling.ismart.asn1.v3_0.Message<OTA_ChrgMangDataResp> chargingStatusResponseMessage =
-        new net.heberling.ismart.asn1.v3_0.MessageCoder<>(OTA_ChrgMangDataResp.class)
-            .decodeResponse(chargingStatusResponse);
-
-    LOGGER.debug(
-        SaicMqttGateway.toJSON(
-            SaicMqttGateway.anonymized(
-                new net.heberling.ismart.asn1.v3_0.MessageCoder<>(OTA_ChrgMangDataResp.class),
-                chargingStatusResponseMessage)));
-
-    // we get an eventId back...
-    chargingStatusMessage
-        .getBody()
-        .setEventID(chargingStatusResponseMessage.getBody().getEventID());
-    // ... use that to request the data again, until we have it
-    while (chargingStatusResponseMessage.getApplicationData() == null) {
-      try {
-        Thread.sleep(3000);
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
-
-      // THAI MG FIX: Try to get battery data from the new endpoint as seen in packet capture
-      // Fetch this BEFORE checking for errors, so it still publishes when the main API fails!
-      try {
-        Map<String, String> headers = new HashMap<>();
-        headers.put("uid", uid);
-        headers.put("token", token);
-        headers.put("Content-Type", "application/json"); // Often needed for APIs too
-        String iovRawResponse =
-            Client.sendRequest(
-                new java.net.URI(
-                    "https://iov-gateway.mgthai.com/api.tbox/v1/charging/chargingPile/charging/info/"
-                        + vin),
-                null,
-                "GET",
-                headers);
-        if (iovRawResponse != null && !iovRawResponse.isEmpty()) {
-          LOGGER.info("Successfully fetched raw charging data from iov-gateway for analysis.");
-          org.eclipse.paho.client.mqttv3.MqttMessage iovMsg =
-              new org.eclipse.paho.client.mqttv3.MqttMessage(
-                  iovRawResponse.getBytes(StandardCharsets.UTF_8));
-          iovMsg.setQos(0);
-          iovMsg.setRetained(true);
-          client.publish(
-              vehicleState.getMqttVINPrefix() + "/" + MqttGatewayTopics.INFO + "/rawChargingInfo",
-              iovMsg);
-
-          // THAI MG FIX: Parse properties and publish using standard topics
-          try {
-            ObjectMapper mapper = new ObjectMapper();
-            JsonNode root = mapper.readTree(iovRawResponse);
-            JsonNode info = root.path("data").path("chargingInfo");
-
-            if (!info.isMissingNode()) {
-              if (info.hasNonNull("powerLevelPrc")) {
-                int soc = info.get("powerLevelPrc").asInt();
-                org.eclipse.paho.client.mqttv3.MqttMessage socMsg =
-                    new org.eclipse.paho.client.mqttv3.MqttMessage(
-                        (String.valueOf(soc)).getBytes(StandardCharsets.UTF_8));
-                socMsg.setQos(0);
-                socMsg.setRetained(true);
-                client.publish(vehicleState.getMqttVINPrefix() + "/" + DRIVETRAIN_SOC, socMsg);
-              }
-              if (info.hasNonNull("chargingCurrent")) {
-                double current = info.get("chargingCurrent").asDouble();
-                org.eclipse.paho.client.mqttv3.MqttMessage currentMsg =
-                    new org.eclipse.paho.client.mqttv3.MqttMessage(
-                        (String.valueOf(current)).getBytes(StandardCharsets.UTF_8));
-                currentMsg.setQos(0);
-                currentMsg.setRetained(true);
-                client.publish(
-                    vehicleState.getMqttVINPrefix() + "/" + DRIVETRAIN_CURRENT, currentMsg);
-              }
-              if (info.hasNonNull("chargingVoltage")) {
-                double voltage = info.get("chargingVoltage").asDouble();
-                org.eclipse.paho.client.mqttv3.MqttMessage voltMsg =
-                    new org.eclipse.paho.client.mqttv3.MqttMessage(
-                        (String.valueOf(voltage)).getBytes(StandardCharsets.UTF_8));
-                voltMsg.setQos(0);
-                voltMsg.setRetained(true);
-                client.publish(vehicleState.getMqttVINPrefix() + "/" + DRIVETRAIN_VOLTAGE, voltMsg);
-              }
-              if (info.hasNonNull("fuelRange")) {
-                int fuelRange = info.get("fuelRange").asInt();
-                org.eclipse.paho.client.mqttv3.MqttMessage rangeMsg =
-                    new org.eclipse.paho.client.mqttv3.MqttMessage(
-                        (String.valueOf(fuelRange)).getBytes(StandardCharsets.UTF_8));
-                rangeMsg.setQos(0);
-                rangeMsg.setRetained(true);
-                client.publish(vehicleState.getMqttVINPrefix() + "/" + DRIVETRAIN_RANGE, rangeMsg);
-              }
-            }
-          } catch (Exception parseEx) {
-            LOGGER.warn(
-                "Failed to parse iov-gateway fallback JSON payload: {}", parseEx.getMessage());
-          }
-        }
-      } catch (Exception e) {
-        LOGGER.warn("Failed to fetch from iov-gateway fallback endpoint: {}", e.getMessage());
-      }
-
-      if (chargingStatusResponseMessage.getBody().isErrorMessagePresent()) {
-        if (chargingStatusResponseMessage.getBody().getResult() == 2) {
-          // TODO: relogn
-        }
-        LOGGER.error(
-            "Refreshing Charging State from SAIC API failed with message: {}",
-            new String(
-                chargingStatusResponseMessage.getBody().getErrorMessage(), StandardCharsets.UTF_8));
-        return null;
-      }
-
-      SaicMqttGateway.fillReserved(chargingStatusMessage.getReserved());
-
-      LOGGER.debug(
-          SaicMqttGateway.toJSON(
-              SaicMqttGateway.anonymized(
-                  chargingStatusRequestMessageEncoder, chargingStatusMessage)));
-
-      chargingStatusRequestMessage =
-          chargingStatusRequestMessageEncoder.encodeRequest(chargingStatusMessage);
-
-      chargingStatusResponse =
-          Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv30"), chargingStatusRequestMessage);
-
-      chargingStatusResponseMessage =
-          new net.heberling.ismart.asn1.v3_0.MessageCoder<>(OTA_ChrgMangDataResp.class)
-              .decodeResponse(chargingStatusResponse);
-
-      LOGGER.debug(
-          SaicMqttGateway.toJSON(
-              SaicMqttGateway.anonymized(
-                  new net.heberling.ismart.asn1.v3_0.MessageCoder<>(OTA_ChrgMangDataResp.class),
-                  chargingStatusResponseMessage)));
-    }
-    vehicleState.handleChargeStatusMessage(chargingStatusResponseMessage);
-
-    // THAI MG FIX: Try to get battery data from the new endpoint as seen in packet capture
+    // THAI MG FIX: Use v2.0 OTA protocol (Application ID 511, messageID 8) to get EV charging
+    // status, matching the MG iSmart app behavior. The v3.0 API (/ota.mpv30, AID 516) fails on
+    // Thai MG servers with "การเรียกตำแหน่ง/ข้อมูลรถยนต์ล้มเหลว".
     try {
+      net.heberling.ismart.asn1.v2_1.MessageCoder<OTA_RVMVehicleChargingStatusResp>
+          chargingStatusCoder =
+              new net.heberling.ismart.asn1.v2_1.MessageCoder<>(
+                  OTA_RVMVehicleChargingStatusResp.class);
+
+      // App sends: applicationId="511", messageID=8, protocolVersion=513, no request body
+      net.heberling.ismart.asn1.v2_1.Message<OTA_RVMVehicleChargingStatusResp>
+          chargingStatusMessage =
+              chargingStatusCoder.initializeMessage(uid, token, vin, "511", 513, 8, null);
+
+      String chargingStatusRequestMessage =
+          chargingStatusCoder.encodeRequest(chargingStatusMessage);
+
+      String chargingStatusResponse =
+          Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), chargingStatusRequestMessage);
+
+      net.heberling.ismart.asn1.v2_1.Message<OTA_RVMVehicleChargingStatusResp>
+          chargingStatusResponseMessage =
+              chargingStatusCoder.decodeResponse(chargingStatusResponse);
+
+      // Poll until we get application data (same pattern as the app)
+      int retries = 0;
+      while (chargingStatusResponseMessage.getApplicationData() == null && retries < 5) {
+        if (chargingStatusResponseMessage.getBody().isErrorMessagePresent()) {
+          LOGGER.warn(
+              "EV Charging status (v2.0) error: {}",
+              new String(
+                  chargingStatusResponseMessage.getBody().getErrorMessage(),
+                  StandardCharsets.UTF_8));
+          break;
+        }
+
+        try {
+          Thread.sleep(3000);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+
+        SaicMqttGateway.fillReserved(chargingStatusMessage.getReserved());
+
+        if (chargingStatusResponseMessage.getBody().getResult() == 0) {
+          chargingStatusMessage
+              .getBody()
+              .setEventID(chargingStatusResponseMessage.getBody().getEventID());
+        } else {
+          chargingStatusMessage.getBody().setEventID(0);
+        }
+
+        chargingStatusRequestMessage = chargingStatusCoder.encodeRequest(chargingStatusMessage);
+        chargingStatusResponse =
+            Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), chargingStatusRequestMessage);
+        chargingStatusResponseMessage = chargingStatusCoder.decodeResponse(chargingStatusResponse);
+        retries++;
+      }
+
+      OTA_RVMVehicleChargingStatusResp chargingResp =
+          chargingStatusResponseMessage.getApplicationData();
+      if (chargingResp != null && chargingResp.getVehicleChargingStatus() != null) {
+        RvsChargingStatus cs = chargingResp.getVehicleChargingStatus();
+
+        LOGGER.info(
+            "Got EV charging status via v2.0 OTA: SOC={}, chargingState={}, range={}",
+            cs.getPowerLevelPrc(),
+            cs.getChargingState(),
+            cs.getFuelRange());
+
+        // Publish charging data to MQTT topics
+        if (cs.getPowerLevelPrc() != null) {
+          publishMqttValue(DRIVETRAIN_SOC, String.valueOf(cs.getPowerLevelPrc()));
+        }
+        if (cs.getChargingState() != null) {
+          publishMqttValue(DRIVETRAIN_CHARGING, String.valueOf(cs.getChargingState()));
+        }
+        if (cs.getChargingCurrent() != null) {
+          publishMqttValue(DRIVETRAIN_CURRENT, String.valueOf(cs.getChargingCurrent()));
+        }
+        if (cs.getChargingVoltage() != null) {
+          publishMqttValue(DRIVETRAIN_VOLTAGE, String.valueOf(cs.getChargingVoltage()));
+        }
+        if (cs.getFuelRange() != null) {
+          publishMqttValue(DRIVETRAIN_RANGE, String.valueOf(cs.getFuelRange()));
+        }
+        if (cs.getChargingDuration() != null) {
+          publishMqttValue(DRIVETRAIN_CHARGING_DURATION, String.valueOf(cs.getChargingDuration()));
+        }
+        if (cs.getLastChargeEndingPower() != null) {
+          publishMqttValue(
+              DRIVETRAIN_LAST_CHARGE_ENDING_POWER, String.valueOf(cs.getLastChargeEndingPower()));
+        }
+        if (cs.getTotalBatteryCapacity() != null) {
+          publishMqttValue(
+              DRIVETRAIN_TOTAL_BATTERY_CAPACITY, String.valueOf(cs.getTotalBatteryCapacity()));
+        }
+        if (cs.getMileage() != null) {
+          publishMqttValue(DRIVETRAIN_MILEAGE, String.valueOf(cs.getMileage()));
+        }
+        if (cs.getRealtimePower() != null) {
+          publishMqttValue(DRIVETRAIN_POWER, String.valueOf(cs.getRealtimePower()));
+        }
+
+        // Also publish full JSON for debugging
+        publishMqttValue(
+            MqttGatewayTopics.INFO + "/rawChargingInfo", SaicMqttGateway.toJSON(chargingResp));
+      }
+    } catch (Exception e) {
+      LOGGER.warn("EV Charging status via v2.0 OTA failed: {}", e.getMessage());
+    }
+
+    // Also try the iov-gateway REST fallback for additional data
+    try {
+      Map<String, String> headers = new HashMap<>();
+      headers.put("uid", uid);
+      headers.put("token", token);
+      headers.put("Content-Type", "application/json");
       String iovRawResponse =
           Client.sendRequest(
               new java.net.URI(
                   "https://iov-gateway.mgthai.com/api.tbox/v1/charging/chargingPile/charging/info/"
                       + vin),
-              "GET");
+              null,
+              "GET",
+              headers);
       if (iovRawResponse != null && !iovRawResponse.isEmpty()) {
-        LOGGER.info("Successfully fetched raw charging data from iov-gateway for analysis.");
-        org.eclipse.paho.client.mqttv3.MqttMessage iovMsg =
-            new org.eclipse.paho.client.mqttv3.MqttMessage(
-                iovRawResponse.getBytes(StandardCharsets.UTF_8));
-        iovMsg.setQos(0);
-        iovMsg.setRetained(true);
-        client.publish(
-            vehicleState.getMqttVINPrefix() + "/" + MqttGatewayTopics.INFO + "/rawChargingInfo",
-            iovMsg);
+        LOGGER.info("Got iov-gateway fallback charging data. Payload: {}", iovRawResponse);
+
+        // Parse and publish individual values
+        try {
+          ObjectMapper mapper = new ObjectMapper();
+          JsonNode root = mapper.readTree(iovRawResponse);
+          JsonNode info = root.path("data").path("chargingInfo");
+
+          if (!info.isMissingNode()) {
+            if (info.hasNonNull("powerLevelPrc")) {
+              publishMqttValue(DRIVETRAIN_SOC, String.valueOf(info.get("powerLevelPrc").asInt()));
+            }
+            if (info.hasNonNull("chargingCurrent")) {
+              publishMqttValue(
+                  DRIVETRAIN_CURRENT, String.valueOf(info.get("chargingCurrent").asDouble()));
+            }
+            if (info.hasNonNull("chargingVoltage")) {
+              publishMqttValue(
+                  DRIVETRAIN_VOLTAGE, String.valueOf(info.get("chargingVoltage").asDouble()));
+            }
+            if (info.hasNonNull("fuelRange")) {
+              publishMqttValue(DRIVETRAIN_RANGE, String.valueOf(info.get("fuelRange").asInt()));
+            }
+            // THAI MG FIX: additional fields observed from live charging payload
+            if (info.hasNonNull("chargingType")) {
+              publishMqttValue(DRIVETRAIN_CHARGING_TYPE, info.get("chargingType").asText());
+            }
+            if (info.hasNonNull("chargingState")) {
+              publishMqttValue(
+                  DRIVETRAIN_CHARGING, String.valueOf(info.get("chargingState").asInt()));
+            }
+            if (info.hasNonNull("chargingGunState")) {
+              boolean connected = info.get("chargingGunState").asInt() == 1;
+              publishMqttValue(DRIVETRAIN_CHARGER_CONNECTED, String.valueOf(connected));
+            }
+            if (info.hasNonNull("chargingTimeLevelPrc")) {
+              publishMqttValue(
+                  DRIVETRAIN_REMAINING_CHARGING_TIME,
+                  String.valueOf(info.get("chargingTimeLevelPrc").asInt()));
+            }
+          }
+        } catch (Exception parseEx) {
+          LOGGER.warn("Failed to parse iov-gateway fallback JSON: {}", parseEx.getMessage());
+        }
       }
     } catch (Exception e) {
-      LOGGER.warn("Failed to fetch from iov-gateway fallback endpoint: {}", e.getMessage());
+      LOGGER.warn("Failed to fetch from iov-gateway fallback: {}", e.getMessage());
     }
 
-    return chargingStatusResponseMessage.getApplicationData();
+    // Return null — the v3.0 OTA_ChrgMangDataResp type is not available from Thai MG.
+    // Callers (ABRP, etc.) already handle null gracefully.
+    return null;
+  }
+
+  private void publishMqttValue(String topicSuffix, String value) throws MqttException {
+    MqttMessage msg = new MqttMessage(value.getBytes(StandardCharsets.UTF_8));
+    msg.setQos(0);
+    msg.setRetained(true);
+    client.publish(vehicleState.getMqttVINPrefix() + "/" + topicSuffix, msg);
   }
 
   public void notifyMessage(SaicMessage message) throws MqttException {
@@ -408,7 +416,13 @@ public class VehicleHandler {
     sendCommand(
         (byte) 6,
         new TreeMap<>(
-            Map.of(19, new byte[] {command}, 20, new byte[] {temperature}, 255, new byte[] {0})));
+            Map.of(
+                19,
+                new byte[] {command},
+                20,
+                new byte[] {temperature},
+                255,
+                new byte[] {0, 0, 0, 0})));
   }
 
   private void sendACBlowingCommand(boolean on)
@@ -429,7 +443,7 @@ public class VehicleHandler {
                 22,
                 new byte[] {(byte) (on ? 1 : 0)},
                 255,
-                new byte[] {0})));
+                new byte[] {0, 0, 0, 0})));
   }
 
   private void sendCommand(byte type, SortedMap<Integer, byte[]> parameter)
@@ -460,7 +474,7 @@ public class VehicleHandler {
     }
 
     net.heberling.ismart.asn1.v2_1.Message<OTA_RVCReq> sendCommandRequest =
-        otaRvcReqMessageCoder.initializeMessage(uid, token, vinInfo.getVin(), "510", 25857, 1, req);
+        otaRvcReqMessageCoder.initializeMessage(uid, token, vinInfo.getVin(), "510", 513, 1, req);
 
     String sendCommandRequestMessage = otaRvcReqMessageCoder.encodeRequest(sendCommandRequest);
 
@@ -648,7 +662,7 @@ public class VehicleHandler {
                           7,
                           new byte[] {(byte) 0x03},
                           255,
-                          new byte[] {(byte) 0x00})));
+                          new byte[] {0x00, 0x00, 0x00, 0x00})));
               break;
             default:
               throw new MqttGatewayException("Unsupported payload " + message);
