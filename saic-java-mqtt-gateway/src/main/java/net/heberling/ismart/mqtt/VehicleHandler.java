@@ -257,13 +257,18 @@ public class VehicleHandler {
             if (info.hasNonNull("fuelRange") && info.get("fuelRange").asInt() > 0) {
               publishMqttValue(DRIVETRAIN_RANGE, String.valueOf(info.get("fuelRange").asInt()));
             }
-            // THAI MG FIX: additional fields observed from live charging payload
+            boolean isChargingFromFallback = false;
             if (info.hasNonNull("chargingType")) {
               publishMqttValue(DRIVETRAIN_CHARGING_TYPE, info.get("chargingType").asText());
             }
             if (info.hasNonNull("chargingState")) {
-              publishMqttValue(
-                  DRIVETRAIN_CHARGING, String.valueOf(info.get("chargingState").asInt()));
+              int cState = info.get("chargingState").asInt();
+              publishMqttValue(DRIVETRAIN_CHARGING, String.valueOf(cState));
+              // Assume charging if state is 2 (charging) or similar non-standby explicit
+              // states
+              if (cState == 2 || cState == 3 || cState == 6 || cState == 7) {
+                isChargingFromFallback = true;
+              }
             }
             if (info.hasNonNull("chargingGunState")) {
               boolean connected = info.get("chargingGunState").asInt() == 1;
@@ -274,6 +279,13 @@ public class VehicleHandler {
                   DRIVETRAIN_REMAINING_CHARGING_TIME,
                   String.valueOf(info.get("chargingTimeLevelPrc").asInt()));
             }
+            if (info.hasNonNull("chargingCurrent")) {
+              // Current also works well as a reliable metric
+              if (Math.abs(info.get("chargingCurrent").asDouble()) > 0.5) {
+                isChargingFromFallback = true;
+              }
+            }
+            vehicleState.updateChargingState(isChargingFromFallback);
             iovSuccess = true;
           }
         } catch (Exception parseEx) {
@@ -590,6 +602,7 @@ public class VehicleHandler {
               sendACCommand(
                   (byte) 5,
                   (byte) hvacSettings.mapTempToSaicApi(vehicleState.getRemoteTemperature()));
+              break;
             case "blowingOnly":
               sendACBlowingCommand(true);
               break;
@@ -600,23 +613,16 @@ public class VehicleHandler {
         case DOORS_LOCKED:
           switch (message.toString().toLowerCase()) {
             case "true":
-              sendCommand((byte) 0x01, new TreeMap<>(Map.of()));
+              sendCommand((byte) 0x01, new TreeMap<>());
               break;
             case "false":
-              sendCommand(
-                  (byte) 0x02,
-                  new TreeMap<>(
-                      Map.of(
-                          4,
-                          new byte[] {(byte) 0x00},
-                          5,
-                          new byte[] {(byte) 0x00},
-                          6,
-                          new byte[] {(byte) 0x00},
-                          7,
-                          new byte[] {(byte) 0x03},
-                          255,
-                          new byte[] {0x00, 0x00, 0x00, 0x00})));
+              SortedMap<Integer, byte[]> parameters = new TreeMap<>();
+              parameters.put(4, new byte[] {(byte) 0x00});
+              parameters.put(5, new byte[] {(byte) 0x00});
+              parameters.put(6, new byte[] {(byte) 0x00});
+              parameters.put(7, new byte[] {(byte) 0x03});
+              parameters.put(255, new byte[] {0x00, 0x00, 0x00, 0x00});
+              sendCommand((byte) 0x02, parameters);
               break;
             default:
               throw new MqttGatewayException("Unsupported payload " + message);

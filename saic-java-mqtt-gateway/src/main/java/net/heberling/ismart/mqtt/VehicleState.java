@@ -35,6 +35,8 @@ public class VehicleState {
   private OffsetDateTime lastVehicleMessage;
   // treat HV battery as active, if we don't have any other information
   private boolean hvBatteryActive = true;
+  private boolean engineRunning = false;
+  private boolean isCharging = false;
   private Long refreshPeriodActive;
   private Long refreshPeriodInactive;
   private Long refreshPeriodAfterShutdown;
@@ -53,7 +55,9 @@ public class VehicleState {
     this.client = client;
     this.mqttVINPrefix = mqttAccountPrefix + "/" + VEHICLES + "/" + vin;
     this.clockSupplier = clockSupplier;
-    lastCarShutdown = OffsetDateTime.now(clockSupplier.get());
+    // Initialize lastCarShutdown to the past so the gateway doesn't trigger
+    // the 10-minute active refresh grace period on startup when car is inactive
+    lastCarShutdown = OffsetDateTime.now(clockSupplier.get()).minusHours(1);
   }
 
   public String getMqttVINPrefix() {
@@ -62,19 +66,14 @@ public class VehicleState {
 
   public void handleVehicleStatusMessage(
       Message<OTA_RVMVehicleStatusResp25857> vehicleStatusResponseMessage) throws MqttException {
-    boolean engineRunning =
+    this.engineRunning =
         vehicleStatusResponseMessage.getApplicationData().getBasicVehicleStatus().getEngineStatus()
             == 1;
-    boolean isCharging =
-        vehicleStatusResponseMessage
-                .getApplicationData()
-                .getBasicVehicleStatus()
-                .isExtendedData2Present()
-            && vehicleStatusResponseMessage
-                    .getApplicationData()
-                    .getBasicVehicleStatus()
-                    .getExtendedData2()
-                >= 1;
+
+    // isCharging evaluation using ExtendedData2 is disabled for Thai MG API
+    // because it incorrectly returns >= 1 when not charging, causing 12V battery
+    // drain. The actual isCharging state is updated via the fallback API method
+    // updateChargingState().
 
     this.remoteClimateStatus =
         vehicleStatusResponseMessage
@@ -82,7 +81,23 @@ public class VehicleState {
             .getBasicVehicleStatus()
             .getRemoteClimateStatus();
 
-    setHVBatteryActive(isCharging || engineRunning || remoteClimateStatus > 0);
+    LOGGER.info(
+        "HV Battery evaluation - isCharging: {}, engineRunning: {}, remoteClimateStatus: {}",
+        this.isCharging,
+        this.engineRunning,
+        this.remoteClimateStatus);
+
+    // Publish remoteClimateStatus for debugging visibility
+    MqttMessage climateStatusMsg =
+        new MqttMessage(String.valueOf(this.remoteClimateStatus).getBytes(StandardCharsets.UTF_8));
+    climateStatusMsg.setQos(0);
+    climateStatusMsg.setRetained(true);
+    client.publish(mqttVINPrefix + "/" + CLIMATE_REMOTE_CLIMATE_STATE, climateStatusMsg);
+
+    setHVBatteryActive(
+        this.isCharging
+            || this.engineRunning
+            || (this.remoteClimateStatus != null && this.remoteClimateStatus >= 2));
 
     MqttMessage msg =
         new MqttMessage(
@@ -399,6 +414,14 @@ public class VehicleState {
     }
   }
 
+  public void updateChargingState(boolean isCharging) throws MqttException {
+    this.isCharging = isCharging;
+    setHVBatteryActive(
+        this.isCharging
+            || this.engineRunning
+            || (this.remoteClimateStatus != null && this.remoteClimateStatus >= 2));
+  }
+
   public void handleChargeStatusMessage(
       net.heberling.ismart.asn1.v3_0.Message<OTA_ChrgMangDataResp> chargingStatusResponseMessage)
       throws MqttException {
@@ -639,7 +662,8 @@ public class VehicleState {
       if (refreshMode != FORCE) {
         // never send force mode to MQTT.
         // If we get restarted while force mode is active, the configuration from MQTT
-        // feature would enable force mode permanently and polling of the car never stops
+        // feature would enable force mode permanently and polling of the car never
+        // stops
         MqttMessage mqttMessage =
             new MqttMessage(refreshMode.getStringValue().getBytes(StandardCharsets.UTF_8));
         try {
