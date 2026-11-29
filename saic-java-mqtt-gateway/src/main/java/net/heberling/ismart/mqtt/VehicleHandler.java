@@ -88,14 +88,29 @@ public class VehicleHandler {
           && vehicleState.shouldRefresh()) {
 
         try {
-          OTA_RVMVehicleStatusResp25857 vehicleStatus;
-          OTA_ChrgMangDataResp chargeStatus;
+          OTA_RVMVehicleStatusResp25857 vehicleStatus = null;
+          OTA_ChrgMangDataResp chargeStatus = null;
+          MqttGatewayException vehicleStatusError = null;
           synchronized (otaLock) {
             if (activeCommandCount.get() > 0) {
               continue;
             }
-            vehicleStatus = updateVehicleStatus(uid, token, vinInfo.getVin());
+            try {
+              vehicleStatus = updateVehicleStatus(uid, token, vinInfo.getVin());
+            } catch (MqttGatewayException e) {
+              vehicleStatusError = e;
+              LOGGER.warn(
+                  "OTA vehicle status failed, continuing with iov-gateway REST API: {}",
+                  e.getMessage());
+            }
             chargeStatus = updateChargeStatus(uid, token, vinInfo.getVin());
+          }
+          if (vehicleStatus == null && chargeStatus == null) {
+            if (vehicleStatusError != null) {
+              throw vehicleStatusError;
+            }
+            throw new MqttGatewayException(
+                "Both OTA vehicle status and iov-gateway REST API failed");
           }
           final String abrpApiKey = saicMqttGateway.getAbrpApiKey();
           final String abrpUserToken = saicMqttGateway.getAbrpUserToken(vinInfo.getVin());
@@ -107,7 +122,7 @@ public class VehicleHandler {
             msg.setRetained(true);
             client.publish(vehicleState.getMqttVINPrefix() + "/" + INTERNAL_ABRP, msg);
           }
-          if (Objects.isNull(chargeStatus)) {
+          if (vehicleStatus != null && Objects.isNull(chargeStatus)) {
             updateFallbackChargeStateData(vehicleStatus);
           }
           vehicleState.markSuccessfulRefresh();
@@ -250,6 +265,12 @@ public class VehicleHandler {
         try {
           ObjectMapper mapper = new ObjectMapper();
           JsonNode root = mapper.readTree(iovRawResponse);
+          if (root.has("code") && root.get("code").asInt() != 0) {
+            LOGGER.warn(
+                "iov-gateway REST API returned error code {}: {}",
+                root.get("code").asInt(),
+                root.path("message").asText());
+          }
           JsonNode info = root.path("data").path("chargingInfo");
 
           if (!info.isMissingNode()) {
