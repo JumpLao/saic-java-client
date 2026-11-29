@@ -13,6 +13,7 @@ import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.heberling.ismart.Client;
 import net.heberling.ismart.abrp.ABRP;
 import net.heberling.ismart.asn1.v1_1.entity.VinInfo;
@@ -47,6 +48,8 @@ public class VehicleHandler {
   private final VehicleState vehicleState;
   private final String saicPin;
   private final HVACSettings hvacSettings;
+  private final Object otaLock = new Object();
+  private final AtomicInteger activeCommandCount = new AtomicInteger(0);
 
   public VehicleHandler(
       SaicMqttGateway saicMqttGateway,
@@ -80,14 +83,20 @@ public class VehicleHandler {
       if (!vehicleState.isComplete() && OffsetDateTime.now().isAfter(startTime.plusSeconds(10))) {
         vehicleState.configureMissing();
       }
-      if (vehicleState.isComplete() && vehicleState.shouldRefresh()) {
+      if (vehicleState.isComplete()
+          && activeCommandCount.get() == 0
+          && vehicleState.shouldRefresh()) {
 
         try {
-
-          OTA_RVMVehicleStatusResp25857 vehicleStatus =
-              updateVehicleStatus(uid, token, vinInfo.getVin());
-
-          OTA_ChrgMangDataResp chargeStatus = updateChargeStatus(uid, token, vinInfo.getVin());
+          OTA_RVMVehicleStatusResp25857 vehicleStatus;
+          OTA_ChrgMangDataResp chargeStatus;
+          synchronized (otaLock) {
+            if (activeCommandCount.get() > 0) {
+              continue;
+            }
+            vehicleStatus = updateVehicleStatus(uid, token, vinInfo.getVin());
+            chargeStatus = updateChargeStatus(uid, token, vinInfo.getVin());
+          }
           final String abrpApiKey = saicMqttGateway.getAbrpApiKey();
           final String abrpUserToken = saicMqttGateway.getAbrpUserToken(vinInfo.getVin());
           if (abrpApiKey != null && abrpUserToken != null && vehicleStatus != null) {
@@ -105,6 +114,7 @@ public class VehicleHandler {
 
         } catch (MqttGatewayException e) {
           LOGGER.warn(e.getMessage());
+          vehicleState.markRefreshFailed();
           try {
             Thread.sleep(10000);
           } catch (InterruptedException ie) {
@@ -403,12 +413,26 @@ public class VehicleHandler {
           TimeoutException,
           MqttException,
           IOException {
+    activeCommandCount.incrementAndGet();
+    try {
+      synchronized (otaLock) {
+        sendCommandLocked(type, parameter);
+      }
+    } finally {
+      activeCommandCount.decrementAndGet();
+    }
+  }
+
+  private void sendCommandLocked(byte type, SortedMap<Integer, byte[]> parameter)
+      throws URISyntaxException,
+          ExecutionException,
+          InterruptedException,
+          TimeoutException,
+          MqttException,
+          IOException {
     verifyPin();
 
     MessageCoder<OTA_RVCReq> otaRvcReqMessageCoder = new MessageCoder<>(OTA_RVCReq.class);
-
-    // we send a command end expect the car to wake up
-    vehicleState.notifyCarActivityTime(OffsetDateTime.now(), false);
 
     OTA_RVCReq req = new OTA_RVCReq();
     req.setRvcReqType(new byte[] {type});
@@ -430,64 +454,83 @@ public class VehicleHandler {
 
     String sendCommandRequestMessage = otaRvcReqMessageCoder.encodeRequest(sendCommandRequest);
 
-    String sendCommandResponseMessage =
-        Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), sendCommandRequestMessage);
-
-    final MessageCoder<OTA_RVCStatus25857> otaRvcStatus25857MessageCoder =
-        new MessageCoder<>(OTA_RVCStatus25857.class);
-    net.heberling.ismart.asn1.v2_1.Message<OTA_RVCStatus25857> sendCommandReqestMessage =
-        otaRvcStatus25857MessageCoder.decodeResponse(sendCommandResponseMessage);
-
-    // ... use that to request the data again, until we have it
-    // TODO: check for real errors (result!=0 and/or errorMessagePresent)
-    while (sendCommandReqestMessage.getApplicationData() == null) {
-      if (sendCommandReqestMessage.getBody().isErrorMessagePresent()) {
-        if (sendCommandReqestMessage.getBody().getResult() == 2) {
-          // TODO:
-          // getBridgeHandler().relogin();
-        }
-
-        // Result 4 means "In Progress" - we should keep polling
-        if (sendCommandReqestMessage.getBody().getResult() != 4
-            && sendCommandReqestMessage.getBody().getResult() != 0) {
-          throw new TimeoutException(
-              new String(
-                  sendCommandReqestMessage.getBody().getErrorMessage(), StandardCharsets.UTF_8));
-        }
-      }
-      SaicMqttGateway.fillReserved(sendCommandRequest.getReserved());
-
-      if (sendCommandReqestMessage.getBody().getResult() == 0) {
-        // we get an eventId back...
-        sendCommandRequest.getBody().setEventID(sendCommandReqestMessage.getBody().getEventID());
-      } else {
-        // try a fresh eventId
-        sendCommandRequest.getBody().setEventID(0);
-      }
-
-      sendCommandRequestMessage = otaRvcReqMessageCoder.encodeRequest(sendCommandRequest);
-
-      sendCommandResponseMessage =
+    try {
+      String sendCommandResponseMessage =
           Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), sendCommandRequestMessage);
 
-      sendCommandReqestMessage =
+      final MessageCoder<OTA_RVCStatus25857> otaRvcStatus25857MessageCoder =
+          new MessageCoder<>(OTA_RVCStatus25857.class);
+      net.heberling.ismart.asn1.v2_1.Message<OTA_RVCStatus25857> sendCommandReqestMessage =
           otaRvcStatus25857MessageCoder.decodeResponse(sendCommandResponseMessage);
 
-      try {
-        Thread.sleep(3000);
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        throw new TimeoutException("Interrupted while waiting for command to complete");
+      // ... use that to request the data again, until we have it
+      int attempts = 0;
+      final int maxAttempts = 20;
+      while (sendCommandReqestMessage.getApplicationData() == null) {
+        int result = sendCommandReqestMessage.getBody().getResult();
+
+        if (sendCommandReqestMessage.getBody().isErrorMessagePresent()) {
+          if (result == 2) {
+            // TODO:
+            // getBridgeHandler().relogin();
+          }
+
+          // Result 4 means "In Progress" - we should keep polling with the existing eventId
+          if (result != 4 && result != 0) {
+            throw new MqttGatewayException(
+                new String(
+                    sendCommandReqestMessage.getBody().getErrorMessage(), StandardCharsets.UTF_8));
+          }
+        } else if (result != 4 && result != 0) {
+          throw new MqttGatewayException("Command failed with SAIC API result code: " + result);
+        }
+
+        if (++attempts > maxAttempts) {
+          throw new TimeoutException(
+              "Timed out waiting for command completion after " + maxAttempts + " attempts");
+        }
+
+        try {
+          Thread.sleep(3000);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new TimeoutException("Interrupted while waiting for command to complete");
+        }
+
+        SaicMqttGateway.fillReserved(sendCommandRequest.getReserved());
+
+        // Keep the existing eventId while polling; only update it when the response provides a
+        // non-zero one.
+        // Never reset eventId to 0 during polling, as eventId=0 initiates a brand new command.
+        int responseEventId = sendCommandReqestMessage.getBody().getEventID();
+        if (responseEventId != 0) {
+          sendCommandRequest.getBody().setEventID(responseEventId);
+        } else if (sendCommandRequest.getBody().getEventID() == 0) {
+          throw new MqttGatewayException(
+              "SAIC API did not return a valid eventID for polling (result=" + result + ")");
+        }
+
+        sendCommandRequestMessage = otaRvcReqMessageCoder.encodeRequest(sendCommandRequest);
+
+        sendCommandResponseMessage =
+            Client.sendRequest(saicUri.resolve("/TAP.Web/ota.mpv20"), sendCommandRequestMessage);
+
+        sendCommandReqestMessage =
+            otaRvcStatus25857MessageCoder.decodeResponse(sendCommandResponseMessage);
       }
+
+      LOGGER.debug(
+          "Got SendCommand Response message: {}",
+          SaicMqttGateway.toJSON(
+              SaicMqttGateway.anonymized(otaRvcStatus25857MessageCoder, sendCommandReqestMessage)));
+    } finally {
+      // Always refresh vehicle state after a command is sent (even if polling failed with
+      // result=6), because the initial request may have already changed the car's state.
+      OffsetDateTime now = OffsetDateTime.now();
+      vehicleState.notifyCommandTime(now);
+      vehicleState.notifyCarActivityTime(now, false);
+      vehicleState.setRefreshMode(FORCE);
     }
-
-    LOGGER.debug(
-        "Got SendCommand Response message: {}",
-        SaicMqttGateway.toJSON(
-            SaicMqttGateway.anonymized(otaRvcStatus25857MessageCoder, sendCommandReqestMessage)));
-
-    // we send a command end expect the car to wake up
-    vehicleState.setRefreshMode(FORCE);
   }
 
   private void sendCharging(boolean state)
@@ -556,7 +599,11 @@ public class VehicleHandler {
         SaicMqttGateway.toJSON(
             SaicMqttGateway.anonymized(otaRvcStatus25857MessageCoder, sendCommandReqestMessage)));
 
-    // we send a command end expect the car to wake up
+    // we sent a command and expect the car to wake up; notify after completion so refresh doesn't
+    // collide
+    OffsetDateTime now = OffsetDateTime.now();
+    vehicleState.notifyCommandTime(now);
+    vehicleState.notifyCarActivityTime(now, false);
     vehicleState.setRefreshMode(FORCE);
   }
 

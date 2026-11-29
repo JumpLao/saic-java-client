@@ -74,6 +74,7 @@ public class VehicleStateTest {
 
   @Test
   public void willNotRefreshIfActiveBefore30s() throws MqttException {
+    vehicleState.setHVBatteryActive(true);
     vehicleState.markSuccessfulRefresh();
     clock = Clock.offset(clock, java.time.Duration.ofSeconds(29));
     assertThat(vehicleState.shouldRefresh(), is(false));
@@ -81,9 +82,55 @@ public class VehicleStateTest {
 
   @Test
   public void willRefreshIfActiveAfter30s() throws MqttException {
+    vehicleState.setHVBatteryActive(true);
     vehicleState.markSuccessfulRefresh();
     clock = Clock.offset(clock, java.time.Duration.ofSeconds(31));
     assertThat(vehicleState.shouldRefresh(), is(true));
+  }
+
+  @Test
+  public void willDefaultToInactiveBatteryOnStartup() {
+    vehicleState.markSuccessfulRefresh();
+    clock = Clock.offset(clock, java.time.Duration.ofSeconds(31));
+    assertThat(vehicleState.shouldRefresh(), is(false));
+  }
+
+  @Test
+  public void willBackoffAfterRefreshFailureEvenWithCarActivity() throws MqttException {
+    vehicleState.markSuccessfulRefresh();
+    clock = Clock.offset(clock, java.time.Duration.ofSeconds(5));
+    vehicleState.notifyCarActivityTime(OffsetDateTime.now(clock), true);
+    vehicleState.markRefreshFailed();
+
+    // Still within 30s backoff
+    clock = Clock.offset(clock, java.time.Duration.ofSeconds(29));
+    assertThat(vehicleState.shouldRefresh(), is(false));
+
+    // Past 30s backoff
+    clock = Clock.offset(clock, java.time.Duration.ofSeconds(2));
+    assertThat(vehicleState.shouldRefresh(), is(true));
+
+    // Second failure doubles backoff to 60s
+    vehicleState.markRefreshFailed();
+    clock = Clock.offset(clock, java.time.Duration.ofSeconds(59));
+    assertThat(vehicleState.shouldRefresh(), is(false));
+    clock = Clock.offset(clock, java.time.Duration.ofSeconds(2));
+    assertThat(vehicleState.shouldRefresh(), is(true));
+
+    // Successful refresh resets backoff
+    vehicleState.markSuccessfulRefresh();
+    assertThat(vehicleState.getFailureBackoffSeconds(), is(0L));
+  }
+
+  @Test
+  public void forceRefreshBypassesFailureBackoff() throws MqttException {
+    vehicleState.markSuccessfulRefresh();
+    vehicleState.markRefreshFailed();
+    assertThat(vehicleState.shouldRefresh(), is(false));
+
+    vehicleState.setRefreshMode(RefreshMode.FORCE);
+    assertThat(vehicleState.shouldRefresh(), is(true));
+    assertThat(vehicleState.getRefreshMode(), is(RefreshMode.PERIODIC));
   }
 
   @Test

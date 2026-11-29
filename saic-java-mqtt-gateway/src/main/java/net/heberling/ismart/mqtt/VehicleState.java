@@ -26,15 +26,19 @@ import org.slf4j.LoggerFactory;
 public class VehicleState {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(VehicleState.class);
+  private static final long COMMAND_REFRESH_GRACE_SECONDS = 90;
   private final IMqttClient client;
   private final String mqttVINPrefix;
   private final Supplier<Clock> clockSupplier;
   private OffsetDateTime lastCarActivity;
+  private OffsetDateTime lastCommandTime;
   private OffsetDateTime lastSuccessfulRefresh;
   private OffsetDateTime lastCarShutdown;
   private OffsetDateTime lastVehicleMessage;
-  // treat HV battery as active, if we don't have any other information
-  private boolean hvBatteryActive = true;
+  // Do not assume HV battery is active until confirmed by vehicle/charging status
+  private boolean hvBatteryActive = false;
+  private int consecutiveFailures = 0;
+  private OffsetDateTime lastFailedRefresh;
   private boolean engineRunning = false;
   private boolean isCharging = false;
   private Long refreshPeriodActive;
@@ -66,9 +70,10 @@ public class VehicleState {
 
   public void handleVehicleStatusMessage(
       Message<OTA_RVMVehicleStatusResp25857> vehicleStatusResponseMessage) throws MqttException {
-    this.engineRunning =
-        vehicleStatusResponseMessage.getApplicationData().getBasicVehicleStatus().getEngineStatus()
-            == 1;
+    Integer engineStatus =
+        vehicleStatusResponseMessage.getApplicationData().getBasicVehicleStatus().getEngineStatus();
+    // Thai MG EV reports engineStatus == 2 when started/running (vs 1 on some models, 0 when off).
+    this.engineRunning = engineStatus != null && (engineStatus == 1 || engineStatus == 2);
 
     // isCharging evaluation using ExtendedData2 is disabled for Thai MG API
     // because it incorrectly returns >= 1 when not charging, causing 12V battery
@@ -524,6 +529,12 @@ public class VehicleState {
     }
   }
 
+  public void notifyCommandTime(OffsetDateTime now) {
+    if (lastCommandTime == null || lastCommandTime.isBefore(now)) {
+      lastCommandTime = now;
+    }
+  }
+
   public void notifyMessage(SaicMessage message) throws MqttException {
     if (lastVehicleMessage == null || message.getMessageTime().isAfter(lastVehicleMessage)) {
       // only publish the latest message
@@ -548,6 +559,10 @@ public class VehicleState {
         return true;
       case PERIODIC:
       default:
+        OffsetDateTime now = OffsetDateTime.now(getClock());
+        if (isInFailureBackoff(now)) {
+          return false;
+        }
         if (previousRefreshMode == FORCE) {
           LOGGER.info("Refreshing due to previous force mode");
           previousRefreshMode = null;
@@ -558,25 +573,25 @@ public class VehicleState {
           markSuccessfulRefresh();
           return true;
         }
-        if (lastCarActivity.isAfter(lastSuccessfulRefresh)) {
+        if (lastCarActivity != null && lastCarActivity.isAfter(lastSuccessfulRefresh)) {
           LOGGER.info("Refreshing due to last car activity after last successful refresh");
           return true;
         }
+        boolean withinCommandGrace =
+            lastCommandTime != null
+                && lastCommandTime.plusSeconds(COMMAND_REFRESH_GRACE_SECONDS).isAfter(now);
         if (hvBatteryActive
-            || lastCarShutdown
-                .plus(refreshPeriodAfterShutdown, ChronoUnit.SECONDS)
-                .isAfter(OffsetDateTime.now(getClock()))) {
+            || withinCommandGrace
+            || lastCarShutdown.plus(refreshPeriodAfterShutdown, ChronoUnit.SECONDS).isAfter(now)) {
           final boolean ret =
-              lastSuccessfulRefresh.isBefore(
-                  OffsetDateTime.now(getClock()).minus(refreshPeriodActive, ChronoUnit.SECONDS));
+              lastSuccessfulRefresh.isBefore(now.minus(refreshPeriodActive, ChronoUnit.SECONDS));
           if (ret) {
             LOGGER.info("Refreshing due to active car period elapsed");
           }
           return ret;
         } else {
           final boolean ret =
-              lastSuccessfulRefresh.isBefore(
-                  OffsetDateTime.now(getClock()).minus(refreshPeriodInactive, ChronoUnit.SECONDS));
+              lastSuccessfulRefresh.isBefore(now.minus(refreshPeriodInactive, ChronoUnit.SECONDS));
           if (ret) {
             LOGGER.info("Refreshing due to in-active car period elapsed");
           }
@@ -684,7 +699,44 @@ public class VehicleState {
     return this.refreshMode;
   }
 
+  private boolean isInFailureBackoff(OffsetDateTime now) {
+    if (consecutiveFailures <= 0 || lastFailedRefresh == null) {
+      return false;
+    }
+    return now.isBefore(lastFailedRefresh.plusSeconds(getFailureBackoffSeconds()));
+  }
+
+  public long getFailureBackoffSeconds() {
+    if (consecutiveFailures <= 0) {
+      return 0;
+    }
+    // Exponential backoff: 30s, 60s, 120s, 240s, 480s, 960s, 1920s, capped at 3600s (1 hour)
+    long backoff = 30L << Math.min(consecutiveFailures - 1, 7);
+    return Math.min(3600L, backoff);
+  }
+
+  public void markRefreshFailed() throws MqttException {
+    consecutiveFailures++;
+    lastFailedRefresh = OffsetDateTime.now(getClock());
+    if (previousRefreshMode == FORCE) {
+      previousRefreshMode = null;
+    }
+    LOGGER.warn(
+        "Refresh failed ({} consecutive failures). Next retry after {}s.",
+        consecutiveFailures,
+        getFailureBackoffSeconds());
+    if (consecutiveFailures >= 5 && hvBatteryActive) {
+      LOGGER.warn(
+          "Too many consecutive refresh failures ({}); marking HV battery inactive to protect 12V"
+              + " battery.",
+          consecutiveFailures);
+      setHVBatteryActive(false);
+    }
+  }
+
   public void markSuccessfulRefresh() {
+    this.consecutiveFailures = 0;
+    this.lastFailedRefresh = null;
     this.lastSuccessfulRefresh = OffsetDateTime.now(getClock());
     LOGGER.info("Refreshing vehicle status succeeded...");
     LOGGER.info("Last successful refresh: {}", lastSuccessfulRefresh);
@@ -716,7 +768,9 @@ public class VehicleState {
   }
 
   public void setRemoteTemperature(int remoteTemperature) {
-    remoteTemperature = hvacSettings.normalizeTemperature(remoteTemperature);
+    if (hvacSettings != null) {
+      remoteTemperature = hvacSettings.normalizeTemperature(remoteTemperature);
+    }
     if (this.remoteTemperature == null || this.remoteTemperature != remoteTemperature) {
       MqttMessage mqttMessage =
           new MqttMessage(String.valueOf(remoteTemperature).getBytes(StandardCharsets.UTF_8));
