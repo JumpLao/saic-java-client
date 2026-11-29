@@ -89,28 +89,17 @@ public class VehicleHandler {
 
         try {
           OTA_RVMVehicleStatusResp25857 vehicleStatus = null;
-          OTA_ChrgMangDataResp chargeStatus = null;
-          MqttGatewayException vehicleStatusError = null;
+          OTA_ChrgMangDataResp chargeStatus;
           synchronized (otaLock) {
             if (activeCommandCount.get() > 0) {
               continue;
             }
-            try {
-              vehicleStatus = updateVehicleStatus(uid, token, vinInfo.getVin());
-            } catch (MqttGatewayException e) {
-              vehicleStatusError = e;
-              LOGGER.warn(
-                  "OTA vehicle status failed, continuing with iov-gateway REST API: {}",
-                  e.getMessage());
-            }
+            // Disabled legacy OTA_RVMVehicleStatusReq (/TAP.Web/ota.mpv20) for periodic refresh;
+            // use only the iov-gateway REST API.
             chargeStatus = updateChargeStatus(uid, token, vinInfo.getVin());
           }
-          if (vehicleStatus == null && chargeStatus == null) {
-            if (vehicleStatusError != null) {
-              throw vehicleStatusError;
-            }
-            throw new MqttGatewayException(
-                "Both OTA vehicle status and iov-gateway REST API failed");
+          if (chargeStatus == null) {
+            throw new MqttGatewayException("iov-gateway REST API update failed");
           }
           final String abrpApiKey = saicMqttGateway.getAbrpApiKey();
           final String abrpUserToken = saicMqttGateway.getAbrpUserToken(vinInfo.getVin());
@@ -121,9 +110,6 @@ public class VehicleHandler {
             msg.setQos(0);
             msg.setRetained(true);
             client.publish(vehicleState.getMqttVINPrefix() + "/" + INTERNAL_ABRP, msg);
-          }
-          if (vehicleStatus != null && Objects.isNull(chargeStatus)) {
-            updateFallbackChargeStateData(vehicleStatus);
           }
           vehicleState.markSuccessfulRefresh();
 
