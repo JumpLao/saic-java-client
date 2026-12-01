@@ -458,6 +458,15 @@ public class VehicleHandler {
           TimeoutException,
           MqttException,
           IOException {
+    if (mgThaiAppApiClient != null) {
+      JsonNode resultData =
+          mgThaiAppApiClient.sendVehicleControl(vinInfo.getVin(), type, parameter);
+      if (resultData != null) {
+        vehicleState.handleCachedVehicleStatus(resultData);
+      }
+      return;
+    }
+
     verifyPin();
 
     MessageCoder<OTA_RVCReq> otaRvcReqMessageCoder = new MessageCoder<>(OTA_RVCReq.class);

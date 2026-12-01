@@ -14,8 +14,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPInputStream;
@@ -78,6 +80,72 @@ class MgThaiAppApiClient {
     return root.path("data");
   }
 
+  synchronized JsonNode sendVehicleControl(String vin, byte type, Map<Integer, byte[]> params)
+      throws IOException, InterruptedException {
+    ensureLoggedIn();
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("vin", sha256Hex(vin));
+    payload.put("rvcReqType", String.valueOf(type & 0xFF));
+    if (params != null && !params.isEmpty()) {
+      List<Map<String, Object>> rvcParams = new ArrayList<>();
+      for (Map.Entry<Integer, byte[]> entry : params.entrySet()) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("paramId", entry.getKey());
+        item.put("paramValue", Base64.getEncoder().encodeToString(entry.getValue()));
+        rvcParams.add(item);
+      }
+      payload.put("rvcParams", rvcParams);
+    }
+    String jsonBody = MAPPER.writeValueAsString(payload);
+
+    String eventId = "0";
+    Instant deadline = Instant.now().plusSeconds(30);
+    boolean retriedAuth = false;
+
+    while (true) {
+      ApiResponse resp =
+          sendSignedRequestWithHeaders(
+              "POST", "vehicle/control", "application/json", jsonBody, true, eventId);
+      JsonNode root = resp.body;
+      int code = root.path("code").asInt(-1);
+
+      if (!retriedAuth && (code == 401 || code == 2 || resp.statusCode == 401)) {
+        LOGGER.info("MG Thailand app API token expired during command, re-authenticating...");
+        accessToken = null;
+        ensureLoggedIn();
+        retriedAuth = true;
+        eventId = "0";
+        continue;
+      }
+
+      if (code != 0 && code != -1) {
+        throw new IOException(
+            "gateway-mg-th /vehicle/control failed (code "
+                + code
+                + "): "
+                + root.path("message").asText(root.toString()));
+      }
+
+      if (root.hasNonNull("data") && !root.get("data").isEmpty()) {
+        JsonNode data = root.get("data");
+        if (data.hasNonNull("failureType") && data.get("failureType").asInt() != 0) {
+          throw new IOException(
+              "gateway-mg-th /vehicle/control failureType=" + data.get("failureType").asInt());
+        }
+        return data;
+      }
+
+      if (resp.eventId != null && !resp.eventId.isEmpty()) {
+        eventId = resp.eventId;
+      }
+
+      if (Instant.now().isAfter(deadline)) {
+        throw new IOException("gateway-mg-th /vehicle/control timed out waiting for response");
+      }
+      Thread.sleep(1500);
+    }
+  }
+
   private void ensureLoggedIn() throws IOException, InterruptedException {
     if (accessToken != null && Instant.now().isBefore(tokenExpiresAt.minusSeconds(60))) {
       return;
@@ -126,6 +194,19 @@ class MgThaiAppApiClient {
   private JsonNode sendSignedRequest(
       String method, String relativePath, String contentType, String body, boolean includeAuthToken)
       throws IOException, InterruptedException {
+    return sendSignedRequestWithHeaders(
+            method, relativePath, contentType, body, includeAuthToken, null)
+        .body;
+  }
+
+  private ApiResponse sendSignedRequestWithHeaders(
+      String method,
+      String relativePath,
+      String contentType,
+      String body,
+      boolean includeAuthToken,
+      String eventId)
+      throws IOException, InterruptedException {
     String currentTs = String.valueOf(System.currentTimeMillis());
     String requestPath = "/" + relativePath;
     String userToken = includeAuthToken && accessToken != null ? accessToken : "";
@@ -171,6 +252,9 @@ class MgThaiAppApiClient {
     if (!userToken.isEmpty()) {
       reqBuilder.header("blade-auth", userToken);
     }
+    if (eventId != null) {
+      reqBuilder.header("event-id", eventId);
+    }
 
     if ("POST".equals(method)) {
       reqBuilder.POST(HttpRequest.BodyPublishers.ofString(encryptedBody, StandardCharsets.UTF_8));
@@ -198,7 +282,20 @@ class MgThaiAppApiClient {
     if (respText.isEmpty()) {
       throw new IOException("Empty response from gateway-mg-th (HTTP " + resp.statusCode() + ")");
     }
-    return MAPPER.readTree(respText);
+    String respEventId = resp.headers().firstValue("event-id").orElse(null);
+    return new ApiResponse(resp.statusCode(), respEventId, MAPPER.readTree(respText));
+  }
+
+  private static final class ApiResponse {
+    final int statusCode;
+    final String eventId;
+    final JsonNode body;
+
+    ApiResponse(int statusCode, String eventId, JsonNode body) {
+      this.statusCode = statusCode;
+      this.eventId = eventId;
+      this.body = body;
+    }
   }
 
   private static String computeVerificationString(
