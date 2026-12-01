@@ -109,7 +109,8 @@ class MgThaiAppApiClient {
       JsonNode root = resp.body;
       int code = root.path("code").asInt(-1);
 
-      if (!retriedAuth && (code == 401 || code == 2 || resp.statusCode == 401)) {
+      if (!retriedAuth
+          && (code == 401 || code == 403 || resp.statusCode == 401 || resp.statusCode == 403)) {
         LOGGER.info("MG Thailand app API token expired during command, re-authenticating...");
         accessToken = null;
         ensureLoggedIn();
@@ -118,7 +119,7 @@ class MgThaiAppApiClient {
         continue;
       }
 
-      if (code != 0 && code != -1) {
+      if (code == 2 || code == 3 || code == 7) {
         throw new IOException(
             "gateway-mg-th /vehicle/control failed (code "
                 + code
@@ -126,17 +127,31 @@ class MgThaiAppApiClient {
                 + root.path("message").asText(root.toString()));
       }
 
-      if (root.hasNonNull("data") && !root.get("data").isEmpty()) {
+      boolean hasData = root.hasNonNull("data") && !root.get("data").isEmpty();
+      if (resp.eventId != null && !resp.eventId.isEmpty() && !hasData) {
+        LOGGER.info(
+            "gateway-mg-th /vehicle/control polling with event-id={} (code={})",
+            resp.eventId,
+            code);
+        eventId = resp.eventId;
+      } else if (code != 0) {
+        if (!"0".equals(eventId) && !Instant.now().isAfter(deadline)) {
+          LOGGER.info(
+              "gateway-mg-th /vehicle/control retrying event-id={} after code={}", eventId, code);
+        } else {
+          throw new IOException(
+              "gateway-mg-th /vehicle/control failed (code "
+                  + code
+                  + "): "
+                  + root.path("message").asText(root.toString()));
+        }
+      } else if (hasData) {
         JsonNode data = root.get("data");
         if (data.hasNonNull("failureType") && data.get("failureType").asInt() != 0) {
           throw new IOException(
               "gateway-mg-th /vehicle/control failureType=" + data.get("failureType").asInt());
         }
         return data;
-      }
-
-      if (resp.eventId != null && !resp.eventId.isEmpty()) {
-        eventId = resp.eventId;
       }
 
       if (Instant.now().isAfter(deadline)) {
