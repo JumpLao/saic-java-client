@@ -471,7 +471,7 @@ public class VehicleState {
   private void publishTyrePressureIfPresent(JsonNode node, String field, String topicSuffix)
       throws MqttException {
     if (node.hasNonNull(field)) {
-      publishRetained(topicSuffix, String.valueOf(node.get(field).asInt() * 2 / 100d));
+      publishRetained(topicSuffix, String.valueOf(node.get(field).asInt() * 4 / 100d));
     }
   }
 
