@@ -4,6 +4,7 @@ import static net.heberling.ismart.mqtt.MqttGatewayTopics.*;
 import static net.heberling.ismart.mqtt.RefreshMode.FORCE;
 import static net.heberling.ismart.mqtt.RefreshMode.PERIODIC;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.OffsetDateTime;
@@ -402,6 +403,83 @@ public class VehicleState {
     msg.setQos(0);
     msg.setRetained(true);
     client.publish(mqttVINPrefix + "/" + REFRESH_LAST_VEHICLE_STATE, msg);
+  }
+
+  /**
+   * Updates vehicle state from the /api.app/v1/vehicle/status/cache JSON payload without waking the
+   * vehicle.
+   */
+  public void handleCachedVehicleStatus(JsonNode data) throws MqttException {
+    if (data == null || data.isMissingNode() || data.isNull()) {
+      return;
+    }
+
+    JsonNode basic = data.path("basicVehicleStatus");
+    if (!basic.isMissingNode() && !basic.isNull()) {
+      if (basic.hasNonNull("engineStatus")) {
+        int engineStatus = basic.get("engineStatus").asInt();
+        this.engineRunning = engineStatus == 1 || engineStatus == 2;
+        publishRetained(DRIVETRAIN_RUNNING, String.valueOf(this.engineRunning));
+      }
+
+      if (basic.hasNonNull("remoteClimateStatus")) {
+        this.remoteClimateStatus = basic.get("remoteClimateStatus").asInt();
+        publishRetained(CLIMATE_REMOTE_CLIMATE_STATE, toRemoteClimate(this.remoteClimateStatus));
+      }
+
+      LOGGER.info(
+          "Cached HV Battery evaluation - isCharging: {}, engineRunning: {}, remoteClimateStatus:"
+              + " {}",
+          this.isCharging,
+          this.engineRunning,
+          this.remoteClimateStatus);
+
+      setHVBatteryActive(
+          this.isCharging
+              || this.engineRunning
+              || (this.remoteClimateStatus != null && this.remoteClimateStatus >= 2));
+
+      publishIntIfPresent(basic, "lockStatus", DOORS_LOCKED);
+      publishIntIfPresent(basic, "bootStatus", DOORS_BOOT);
+      publishIntIfPresent(basic, "bonnetStatus", DOORS_BONNET);
+
+      publishTyrePressureIfPresent(basic, "frontLeftTyrePressure", TYRES_FRONT_LEFT_PRESSURE);
+      publishTyrePressureIfPresent(basic, "frontRightTyrePressure", TYRES_FRONT_RIGHT_PRESSURE);
+      publishTyrePressureIfPresent(basic, "rearLeftTyrePressure", TYRES_REAR_LEFT_PRESSURE);
+      publishTyrePressureIfPresent(basic, "rearRightTyrePressure", TYRES_REAR_RIGHT_PRESSURE);
+
+      if (basic.hasNonNull("mileage") && basic.get("mileage").asLong() > 0) {
+        publishRetained(DRIVETRAIN_MILEAGE, String.valueOf(basic.get("mileage").asLong() / 10.d));
+      }
+    }
+
+    JsonNode position = data.path("gpsPosition").path("wayPoint").path("position");
+    if (!position.isMissingNode() && !position.isNull() && position.hasNonNull("latitude")) {
+      publishRetained(LOCATION_POSITION, position.toString());
+    }
+
+    publishRetained(REFRESH_LAST_VEHICLE_STATE, OffsetDateTime.now(getClock()).toString());
+  }
+
+  private void publishIntIfPresent(JsonNode node, String field, String topicSuffix)
+      throws MqttException {
+    if (node.hasNonNull(field)) {
+      publishRetained(topicSuffix, String.valueOf(node.get(field).asInt()));
+    }
+  }
+
+  private void publishTyrePressureIfPresent(JsonNode node, String field, String topicSuffix)
+      throws MqttException {
+    if (node.hasNonNull(field)) {
+      publishRetained(topicSuffix, String.valueOf(node.get(field).asInt() * 2 / 100d));
+    }
+  }
+
+  private void publishRetained(String topicSuffix, String value) throws MqttException {
+    MqttMessage msg = new MqttMessage(value.getBytes(StandardCharsets.UTF_8));
+    msg.setQos(0);
+    msg.setRetained(true);
+    client.publish(mqttVINPrefix + "/" + topicSuffix, msg);
   }
 
   private static String toRemoteClimate(Integer remoteClimateStatus) {

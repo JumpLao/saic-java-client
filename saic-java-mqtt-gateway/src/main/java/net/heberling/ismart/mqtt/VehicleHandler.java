@@ -48,6 +48,7 @@ public class VehicleHandler {
   private final VehicleState vehicleState;
   private final String saicPin;
   private final HVACSettings hvacSettings;
+  private final MgThaiAppApiClient mgThaiAppApiClient;
   private final Object otaLock = new Object();
   private final AtomicInteger activeCommandCount = new AtomicInteger(0);
 
@@ -71,6 +72,14 @@ public class VehicleHandler {
     this.vehicleState = vehicleState;
     this.saicPin = saicPin;
     this.hvacSettings = HVACSettingsFactory.getHVACSettingsFrom(saicUri, vinInfo.getSeries());
+    this.mgThaiAppApiClient =
+        (saicUri.getHost() != null
+                && saicUri.getHost().contains("mgthai.com")
+                && saicMqttGateway.getSaicUser() != null
+                && saicMqttGateway.getSaicPassword() != null)
+            ? new MgThaiAppApiClient(
+                saicMqttGateway.getSaicUser(), saicMqttGateway.getSaicPassword())
+            : null;
     vehicleState.setHvacSettings(hvacSettings);
   }
 
@@ -90,16 +99,28 @@ public class VehicleHandler {
         try {
           OTA_RVMVehicleStatusResp25857 vehicleStatus = null;
           OTA_ChrgMangDataResp chargeStatus;
+          JsonNode cachedStatus = null;
           synchronized (otaLock) {
             if (activeCommandCount.get() > 0) {
               continue;
             }
             // Disabled legacy OTA_RVMVehicleStatusReq (/TAP.Web/ota.mpv20) for periodic refresh;
-            // use only the iov-gateway REST API.
+            // use gateway-mg-th /api.app/v1/vehicle/status/cache + iov-gateway charging API.
+            if (mgThaiAppApiClient != null) {
+              try {
+                cachedStatus = mgThaiAppApiClient.getVehicleStatusCached(vinInfo.getVin());
+                if (cachedStatus != null) {
+                  vehicleState.handleCachedVehicleStatus(cachedStatus);
+                }
+              } catch (Exception e) {
+                LOGGER.warn(
+                    "gateway-mg-th /vehicle/status/cache update failed: {}", e.getMessage());
+              }
+            }
             chargeStatus = updateChargeStatus(uid, token, vinInfo.getVin());
           }
-          if (chargeStatus == null) {
-            throw new MqttGatewayException("iov-gateway REST API update failed");
+          if (chargeStatus == null && cachedStatus == null) {
+            throw new MqttGatewayException("REST API vehicle and charge status updates failed");
           }
           final String abrpApiKey = saicMqttGateway.getAbrpApiKey();
           final String abrpUserToken = saicMqttGateway.getAbrpUserToken(vinInfo.getVin());

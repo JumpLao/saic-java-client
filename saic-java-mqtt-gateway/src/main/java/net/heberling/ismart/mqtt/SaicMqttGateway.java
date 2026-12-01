@@ -544,6 +544,14 @@ public class SaicMqttGateway implements Callable<Integer> {
         .serialize(message);
   }
 
+  public String getSaicUser() {
+    return saicUser;
+  }
+
+  public String getSaicPassword() {
+    return saicPassword;
+  }
+
   public String getAbrpApiKey() {
     return abrpApiKey;
   }
