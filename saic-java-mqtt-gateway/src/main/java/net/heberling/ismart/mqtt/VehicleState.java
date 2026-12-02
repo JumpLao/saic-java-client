@@ -50,6 +50,7 @@ public class VehicleState {
   private Integer remoteTemperature;
   private HVACSettings hvacSettings;
   private Integer remoteClimateStatus;
+  private volatile boolean forceLiveRefresh;
 
   public VehicleState(IMqttClient client, String mqttAccountPrefix, String vin) {
     this(client, mqttAccountPrefix, vin, Clock::systemDefaultZone);
@@ -502,6 +503,12 @@ public class VehicleState {
     return engineRunning;
   }
 
+  public boolean consumeForceLiveRefresh() {
+    boolean val = forceLiveRefresh;
+    forceLiveRefresh = false;
+    return val;
+  }
+
   private void publishBoolIfNonZero(JsonNode node, String field, String topicSuffix)
       throws MqttException {
     if (node.hasNonNull(field)) {
@@ -681,6 +688,7 @@ public class VehicleState {
         return false;
       case FORCE:
         LOGGER.info("Refreshing due to force mode");
+        forceLiveRefresh = true;
         setRefreshMode(previousRefreshMode);
         return true;
       case PERIODIC:

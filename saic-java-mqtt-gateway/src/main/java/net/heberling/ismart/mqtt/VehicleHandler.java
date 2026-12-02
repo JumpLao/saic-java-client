@@ -109,7 +109,7 @@ public class VehicleHandler {
             // when parked, plus iov-gateway charging API.
             if (mgThaiAppApiClient != null) {
               try {
-                if (vehicleState.isEngineRunning()) {
+                if (vehicleState.isEngineRunning() || vehicleState.consumeForceLiveRefresh()) {
                   cachedStatus = mgThaiAppApiClient.getVehicleStatusLive(vinInfo.getVin());
                 }
                 if (cachedStatus == null) {
@@ -466,10 +466,33 @@ public class VehicleHandler {
           MqttException,
           IOException {
     if (mgThaiAppApiClient != null) {
-      JsonNode resultData =
-          mgThaiAppApiClient.sendVehicleControl(vinInfo.getVin(), type, parameter);
-      if (resultData != null) {
+      JsonNode resultData = null;
+      IOException commandError = null;
+      try {
+        resultData = mgThaiAppApiClient.sendVehicleControl(vinInfo.getVin(), type, parameter);
+      } catch (IOException e) {
+        commandError = e;
+      }
+
+      if (resultData != null && resultData.hasNonNull("basicVehicleStatus")) {
         vehicleState.handleCachedVehicleStatus(resultData);
+        return;
+      }
+
+      // If /vehicle/control didn't return basicVehicleStatus (e.g. code 6 / timeout),
+      // query live /vehicle/status once to verify and sync actual vehicle state.
+      try {
+        Thread.sleep(2000);
+        JsonNode liveStatus = mgThaiAppApiClient.getVehicleStatusLive(vinInfo.getVin());
+        if (liveStatus != null) {
+          vehicleState.handleCachedVehicleStatus(liveStatus);
+        }
+      } catch (Exception liveEx) {
+        LOGGER.warn("Post-command live vehicle status check failed: {}", liveEx.getMessage());
+      }
+
+      if (commandError != null) {
+        throw commandError;
       }
       return;
     }
