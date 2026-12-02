@@ -302,7 +302,7 @@ class MgThaiAppApiClient {
     HttpRequest.Builder reqBuilder =
         HttpRequest.newBuilder()
             .uri(URI.create(BASE_URI + relativePath))
-            .timeout(Duration.ofSeconds(15))
+            .timeout(Duration.ofSeconds(30))
             .header("User-Agent", "Europe/2.1.0 (iPad; iOS 18.5; Scale/2.00)")
             .header("Content-Type", effectiveContentType + ";charset=utf-8")
             .header("Accept", "application/json")
