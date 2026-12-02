@@ -442,6 +442,30 @@ public class VehicleState {
       publishIntIfPresent(basic, "lockStatus", DOORS_LOCKED);
       publishIntIfPresent(basic, "bootStatus", DOORS_BOOT);
       publishIntIfPresent(basic, "bonnetStatus", DOORS_BONNET);
+      publishBoolIfNonZero(basic, "driverDoor", DOORS_DRIVER);
+      publishBoolIfNonZero(basic, "passengerDoor", DOORS_PASSENGER);
+      publishBoolIfNonZero(basic, "rearLeftDoor", DOORS_REAR_LEFT);
+      publishBoolIfNonZero(basic, "rearRightDoor", DOORS_REAR_RIGHT);
+
+      if (basic.hasNonNull("batteryVoltage") && basic.get("batteryVoltage").asInt() > 0) {
+        publishRetained(
+            DRIVETRAIN_AUXILIARY_BATTERY_VOLTAGE,
+            String.valueOf(basic.get("batteryVoltage").asInt() / 10.d));
+      }
+
+      if (basic.hasNonNull("interiorTemperature")) {
+        int temp = basic.get("interiorTemperature").asInt();
+        if (temp > -50 && temp < 85) {
+          publishRetained(CLIMATE_INTERIOR_TEMPERATURE, String.valueOf(temp));
+        }
+      }
+
+      if (basic.hasNonNull("exteriorTemperature")) {
+        int temp = basic.get("exteriorTemperature").asInt();
+        if (temp > -50 && temp < 85) {
+          publishRetained(CLIMATE_EXTERIOR_TEMPERATURE, String.valueOf(temp));
+        }
+      }
 
       publishTyrePressureIfPresent(basic, "frontLeftTyrePressure", TYRES_FRONT_LEFT_PRESSURE);
       publishTyrePressureIfPresent(basic, "frontRightTyrePressure", TYRES_FRONT_RIGHT_PRESSURE);
@@ -453,12 +477,36 @@ public class VehicleState {
       }
     }
 
-    JsonNode position = data.path("gpsPosition").path("wayPoint").path("position");
-    if (!position.isMissingNode() && !position.isNull() && position.hasNonNull("latitude")) {
+    JsonNode wayPoint = data.path("gpsPosition").path("wayPoint");
+    JsonNode position = wayPoint.path("position");
+    if (!position.isMissingNode()
+        && !position.isNull()
+        && position.hasNonNull("latitude")
+        && position.hasNonNull("longitude")
+        && position.get("latitude").asLong() != 0
+        && position.get("longitude").asLong() != 0) {
       publishRetained(LOCATION_POSITION, position.toString());
+      if (wayPoint.hasNonNull("speed")) {
+        publishRetained(LOCATION_SPEED, String.valueOf(wayPoint.get("speed").asDouble() / 10.d));
+      }
+      if (wayPoint.hasNonNull("heading")) {
+        publishRetained(
+            LOCATION_HEADING, String.valueOf(wayPoint.get("heading").asDouble() / 10.d));
+      }
     }
 
     publishRetained(REFRESH_LAST_VEHICLE_STATE, OffsetDateTime.now(getClock()).toString());
+  }
+
+  public boolean isEngineRunning() {
+    return engineRunning;
+  }
+
+  private void publishBoolIfNonZero(JsonNode node, String field, String topicSuffix)
+      throws MqttException {
+    if (node.hasNonNull(field)) {
+      publishRetained(topicSuffix, String.valueOf(node.get(field).asInt() != 0));
+    }
   }
 
   private void publishIntIfPresent(JsonNode node, String field, String topicSuffix)

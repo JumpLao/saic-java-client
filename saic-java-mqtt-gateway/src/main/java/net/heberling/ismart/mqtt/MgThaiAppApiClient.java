@@ -80,6 +80,61 @@ class MgThaiAppApiClient {
     return root.path("data");
   }
 
+  synchronized JsonNode getVehicleStatusLive(String vin) throws IOException, InterruptedException {
+    ensureLoggedIn();
+    String vinHash = sha256Hex(vin);
+    String pathWithQuery = "vehicle/status?vin=" + vinHash + "&vehStatusReqType=2";
+    String eventId = "0";
+    Instant deadline = Instant.now().plusSeconds(25);
+    boolean retriedAuth = false;
+
+    while (true) {
+      ApiResponse resp =
+          sendSignedRequestWithHeaders("GET", pathWithQuery, null, null, true, eventId);
+      JsonNode root = resp.body;
+      int code = root.path("code").asInt(-1);
+
+      if (!retriedAuth
+          && (code == 401 || code == 403 || resp.statusCode == 401 || resp.statusCode == 403)) {
+        LOGGER.info("MG Thailand app API token expired during live status, re-authenticating...");
+        accessToken = null;
+        ensureLoggedIn();
+        retriedAuth = true;
+        eventId = "0";
+        continue;
+      }
+
+      if (code == 2 || code == 3 || code == 7) {
+        LOGGER.warn(
+            "gateway-mg-th /vehicle/status failed (code {}): {}",
+            code,
+            root.path("message").asText(root.toString()));
+        return null;
+      }
+
+      boolean hasData = root.hasNonNull("data") && !root.get("data").isEmpty();
+      if (resp.eventId != null && !resp.eventId.isEmpty() && !hasData) {
+        eventId = resp.eventId;
+      } else if (code != 0) {
+        if ("0".equals(eventId) || Instant.now().isAfter(deadline)) {
+          LOGGER.warn(
+              "gateway-mg-th /vehicle/status failed (code {}): {}",
+              code,
+              root.path("message").asText(root.toString()));
+          return null;
+        }
+      } else if (hasData) {
+        return root.get("data");
+      }
+
+      if (Instant.now().isAfter(deadline)) {
+        LOGGER.warn("gateway-mg-th /vehicle/status timed out waiting for response");
+        return null;
+      }
+      Thread.sleep(2000);
+    }
+  }
+
   synchronized JsonNode sendVehicleControl(String vin, byte type, Map<Integer, byte[]> params)
       throws IOException, InterruptedException {
     ensureLoggedIn();

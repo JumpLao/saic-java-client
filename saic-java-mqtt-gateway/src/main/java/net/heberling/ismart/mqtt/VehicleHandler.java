@@ -105,16 +105,21 @@ public class VehicleHandler {
               continue;
             }
             // Disabled legacy OTA_RVMVehicleStatusReq (/TAP.Web/ota.mpv20) for periodic refresh;
-            // use gateway-mg-th /api.app/v1/vehicle/status/cache + iov-gateway charging API.
+            // use gateway-mg-th /vehicle/status (live) while driving, or /vehicle/status/cache
+            // when parked, plus iov-gateway charging API.
             if (mgThaiAppApiClient != null) {
               try {
-                cachedStatus = mgThaiAppApiClient.getVehicleStatusCached(vinInfo.getVin());
+                if (vehicleState.isEngineRunning()) {
+                  cachedStatus = mgThaiAppApiClient.getVehicleStatusLive(vinInfo.getVin());
+                }
+                if (cachedStatus == null) {
+                  cachedStatus = mgThaiAppApiClient.getVehicleStatusCached(vinInfo.getVin());
+                }
                 if (cachedStatus != null) {
                   vehicleState.handleCachedVehicleStatus(cachedStatus);
                 }
               } catch (Exception e) {
-                LOGGER.warn(
-                    "gateway-mg-th /vehicle/status/cache update failed: {}", e.getMessage());
+                LOGGER.warn("gateway-mg-th vehicle status update failed: {}", e.getMessage());
               }
             }
             chargeStatus = updateChargeStatus(uid, token, vinInfo.getVin());
