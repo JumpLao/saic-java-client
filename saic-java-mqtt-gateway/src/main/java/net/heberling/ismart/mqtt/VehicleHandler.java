@@ -296,29 +296,31 @@ public class VehicleHandler {
               publishMqttValue(DRIVETRAIN_RANGE, String.valueOf(info.get("fuelRange").asInt()));
             }
             boolean isChargingFromFallback = false;
+            boolean gunConnected = false;
             if (info.hasNonNull("chargingType")) {
               publishMqttValue(DRIVETRAIN_CHARGING_TYPE, info.get("chargingType").asText());
+            }
+            if (info.hasNonNull("chargingGunState")) {
+              gunConnected = info.get("chargingGunState").asInt() == 1;
+              publishMqttValue(DRIVETRAIN_CHARGER_CONNECTED, String.valueOf(gunConnected));
             }
             if (info.hasNonNull("chargingState")) {
               int cState = info.get("chargingState").asInt();
               publishMqttValue(DRIVETRAIN_CHARGING, String.valueOf(cState));
-              // Assume charging if state is 2 (charging) or similar non-standby explicit
-              // states
-              if (cState == 2 || cState == 3 || cState == 6 || cState == 7) {
+              // Only treat as charging when the charger gun is actually connected
+              if (gunConnected
+                  && (cState == 1 || cState == 2 || cState == 3 || cState == 6 || cState == 7)) {
                 isChargingFromFallback = true;
               }
-            }
-            if (info.hasNonNull("chargingGunState")) {
-              boolean connected = info.get("chargingGunState").asInt() == 1;
-              publishMqttValue(DRIVETRAIN_CHARGER_CONNECTED, String.valueOf(connected));
             }
             if (info.hasNonNull("chargingTimeLevelPrc")) {
               publishMqttValue(
                   DRIVETRAIN_REMAINING_CHARGING_TIME,
                   String.valueOf(info.get("chargingTimeLevelPrc").asInt()));
             }
-            if (info.hasNonNull("chargingCurrent")) {
-              // Current also works well as a reliable metric
+            if (gunConnected && info.hasNonNull("chargingCurrent")) {
+              // Driving draws positive current while gun is disconnected; only count when plugged
+              // in
               if (Math.abs(info.get("chargingCurrent").asDouble()) > 0.5) {
                 isChargingFromFallback = true;
               }
